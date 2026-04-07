@@ -1,0 +1,583 @@
+package api
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+	"time"
+
+	"health-monitor/backend/internal/config"
+	"health-monitor/backend/internal/domain"
+	"health-monitor/backend/internal/service"
+)
+
+type Handler struct {
+	config  config.Config
+	service *service.HealthService
+}
+
+func NewHandler(cfg config.Config, svc *service.HealthService) http.Handler {
+	handler := &Handler{
+		config:  cfg,
+		service: svc,
+	}
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/health", handler.handleHealth)
+	mux.HandleFunc("GET /api/profile", handler.handleGetProfile)
+	mux.HandleFunc("PUT /api/profile", handler.handlePutProfile)
+	mux.HandleFunc("GET /api/exercises", handler.handleListExercises)
+	mux.HandleFunc("POST /api/exercises", handler.handleCreateExercise)
+	mux.HandleFunc("GET /api/intake-days", handler.handleGetIntakeDay)
+	mux.HandleFunc("POST /api/intake-days", handler.handleUpsertIntakeDay)
+	mux.HandleFunc("GET /api/weigh-ins", handler.handleListWeighIns)
+	mux.HandleFunc("POST /api/weigh-ins", handler.handleUpsertWeighIn)
+	mux.HandleFunc("GET /api/dashboard", handler.handleDashboard)
+	mux.HandleFunc("GET /api/reports/weekly", handler.handleWeeklyReport)
+	mux.Handle("/", handler.staticHandler())
+
+	return loggingMiddleware(corsMiddleware(cfg.CORSOrigin, mux))
+}
+
+func (h *Handler) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (h *Handler) handleGetProfile(w http.ResponseWriter, r *http.Request) {
+	profile, err := h.service.GetProfile(r.Context())
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if profile == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, toProfileResponse(*profile))
+}
+
+func (h *Handler) handlePutProfile(w http.ResponseWriter, r *http.Request) {
+	var request profileRequest
+	if err := decodeJSON(r, &request); err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	saved, err := h.service.SaveProfile(r.Context(), domain.Profile{
+		Age:              request.Age,
+		Sex:              domain.Sex(request.Sex),
+		HeightCm:         request.HeightCm,
+		CurrentWeightKg:  request.CurrentWeightKg,
+		BaselineActivity: domain.BaselineActivity(request.BaselineActivity),
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toProfileResponse(*saved))
+}
+
+func (h *Handler) handleListExercises(w http.ResponseWriter, r *http.Request) {
+	start, end, err := queryDateRange(r, false)
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	exercises, err := h.service.ListExercises(r.Context(), start, end)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+
+	response := make([]exerciseResponse, 0, len(exercises))
+	for _, item := range exercises {
+		response = append(response, toExerciseResponse(item))
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) handleCreateExercise(w http.ResponseWriter, r *http.Request) {
+	var request exerciseRequest
+	if err := decodeJSON(r, &request); err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	day, err := domain.ParseDate(request.Date)
+	if err != nil {
+		writeBadRequest(w, fmt.Errorf("invalid date: %w", err))
+		return
+	}
+
+	saved, err := h.service.LogExercise(r.Context(), domain.ExerciseEntry{
+		Date:            day,
+		ActivityType:    domain.ExerciseType(request.ActivityType),
+		DurationMinutes: request.DurationMinutes,
+		DistanceKm:      request.DistanceKm,
+		StepCount:       request.StepCount,
+		Notes:           request.Notes,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, toExerciseResponse(*saved))
+}
+
+func (h *Handler) handleGetIntakeDay(w http.ResponseWriter, r *http.Request) {
+	value := r.URL.Query().Get("date")
+	if value == "" {
+		writeBadRequest(w, errors.New("date query parameter is required"))
+		return
+	}
+
+	day, err := domain.ParseDate(value)
+	if err != nil {
+		writeBadRequest(w, fmt.Errorf("invalid date: %w", err))
+		return
+	}
+
+	intake, err := h.service.GetIntakeDay(r.Context(), day)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+	if intake == nil {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	writeJSON(w, http.StatusOK, toIntakeResponse(*intake))
+}
+
+func (h *Handler) handleUpsertIntakeDay(w http.ResponseWriter, r *http.Request) {
+	var request intakeRequest
+	if err := decodeJSON(r, &request); err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	day, err := domain.ParseDate(request.Date)
+	if err != nil {
+		writeBadRequest(w, fmt.Errorf("invalid date: %w", err))
+		return
+	}
+
+	saved, err := h.service.SaveIntakeDay(r.Context(), domain.IntakeDay{
+		Date:              day,
+		BreakfastCalories: request.BreakfastCalories,
+		LunchCalories:     request.LunchCalories,
+		DinnerCalories:    request.DinnerCalories,
+		SnacksCalories:    request.SnacksCalories,
+		Notes:             request.Notes,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toIntakeResponse(*saved))
+}
+
+func (h *Handler) handleListWeighIns(w http.ResponseWriter, r *http.Request) {
+	start, end, err := queryDateRange(r, false)
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	weighIns, err := h.service.ListWeighIns(r.Context(), start, end)
+	if err != nil {
+		writeInternalError(w, err)
+		return
+	}
+
+	response := make([]weighInResponse, 0, len(weighIns))
+	for _, item := range weighIns {
+		response = append(response, toWeighInResponse(item))
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func (h *Handler) handleUpsertWeighIn(w http.ResponseWriter, r *http.Request) {
+	var request weighInRequest
+	if err := decodeJSON(r, &request); err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	day, err := domain.ParseDate(request.Date)
+	if err != nil {
+		writeBadRequest(w, fmt.Errorf("invalid date: %w", err))
+		return
+	}
+
+	saved, err := h.service.SaveWeighIn(r.Context(), domain.WeighIn{
+		Date:     day,
+		WeightKg: request.WeightKg,
+		Notes:    request.Notes,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toWeighInResponse(*saved))
+}
+
+func (h *Handler) handleDashboard(w http.ResponseWriter, r *http.Request) {
+	day, err := queryDateParam(r, "date", time.Now())
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	dashboard, err := h.service.Dashboard(r.Context(), day)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toDashboardResponse(*dashboard))
+}
+
+func (h *Handler) handleWeeklyReport(w http.ResponseWriter, r *http.Request) {
+	start, err := queryDateParam(r, "start", time.Now().AddDate(0, 0, -6))
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	report, err := h.service.WeeklyReport(r.Context(), start)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toWeeklyReportResponse(*report))
+}
+
+func (h *Handler) staticHandler() http.Handler {
+	if _, err := os.Stat(h.config.StaticDir); err != nil {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.NotFound(w, r)
+		})
+	}
+
+	fileServer := http.FileServer(http.Dir(h.config.StaticDir))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			http.ServeFile(w, r, filepath.Join(h.config.StaticDir, "index.html"))
+			return
+		}
+
+		target := filepath.Join(h.config.StaticDir, filepath.Clean(r.URL.Path))
+		if info, err := os.Stat(target); err == nil && !info.IsDir() {
+			fileServer.ServeHTTP(w, r)
+			return
+		}
+
+		http.ServeFile(w, r, filepath.Join(h.config.StaticDir, "index.html"))
+	})
+}
+
+type profileRequest struct {
+	Age              int     `json:"age"`
+	Sex              string  `json:"sex"`
+	HeightCm         int     `json:"heightCm"`
+	CurrentWeightKg  float64 `json:"currentWeightKg"`
+	BaselineActivity string  `json:"baselineActivity"`
+}
+
+type profileResponse struct {
+	Age              int     `json:"age"`
+	Sex              string  `json:"sex"`
+	HeightCm         int     `json:"heightCm"`
+	CurrentWeightKg  float64 `json:"currentWeightKg"`
+	BaselineActivity string  `json:"baselineActivity"`
+	UpdatedAt        string  `json:"updatedAt"`
+}
+
+type exerciseRequest struct {
+	Date            string   `json:"date"`
+	ActivityType    string   `json:"activityType"`
+	DurationMinutes int      `json:"durationMinutes"`
+	DistanceKm      *float64 `json:"distanceKm"`
+	StepCount       *int     `json:"stepCount"`
+	Notes           string   `json:"notes"`
+}
+
+type exerciseResponse struct {
+	ID              int64    `json:"id"`
+	Date            string   `json:"date"`
+	ActivityType    string   `json:"activityType"`
+	DurationMinutes int      `json:"durationMinutes"`
+	DistanceKm      *float64 `json:"distanceKm"`
+	StepCount       *int     `json:"stepCount"`
+	Notes           string   `json:"notes"`
+	CaloriesBurned  int      `json:"caloriesBurned"`
+	CreatedAt       string   `json:"createdAt"`
+}
+
+type intakeRequest struct {
+	Date              string `json:"date"`
+	BreakfastCalories int    `json:"breakfastCalories"`
+	LunchCalories     int    `json:"lunchCalories"`
+	DinnerCalories    int    `json:"dinnerCalories"`
+	SnacksCalories    int    `json:"snacksCalories"`
+	Notes             string `json:"notes"`
+}
+
+type intakeResponse struct {
+	Date              string `json:"date"`
+	BreakfastCalories int    `json:"breakfastCalories"`
+	LunchCalories     int    `json:"lunchCalories"`
+	DinnerCalories    int    `json:"dinnerCalories"`
+	SnacksCalories    int    `json:"snacksCalories"`
+	Notes             string `json:"notes"`
+	TotalCalories     int    `json:"totalCalories"`
+	UpdatedAt         string `json:"updatedAt"`
+}
+
+type weighInRequest struct {
+	Date     string  `json:"date"`
+	WeightKg float64 `json:"weightKg"`
+	Notes    string  `json:"notes"`
+}
+
+type weighInResponse struct {
+	ID        int64   `json:"id"`
+	Date      string  `json:"date"`
+	WeightKg  float64 `json:"weightKg"`
+	Notes     string  `json:"notes"`
+	CreatedAt string  `json:"createdAt"`
+}
+
+type dailySummaryResponse struct {
+	Date                string   `json:"date"`
+	IntakeCalories      int      `json:"intakeCalories"`
+	ExerciseCalories    int      `json:"exerciseCalories"`
+	MaintenanceCalories int      `json:"maintenanceCalories"`
+	TotalBurnCalories   int      `json:"totalBurnCalories"`
+	DeficitCalories     int      `json:"deficitCalories"`
+	ExpectedWeightKg    *float64 `json:"expectedWeightKg"`
+	ActualWeightKg      *float64 `json:"actualWeightKg"`
+}
+
+type dashboardResponse struct {
+	Date          string                 `json:"date"`
+	Profile       *profileResponse       `json:"profile"`
+	Intake        *intakeResponse        `json:"intake"`
+	Exercises     []exerciseResponse     `json:"exercises"`
+	Summary       dailySummaryResponse   `json:"summary"`
+	LatestWeighIn *weighInResponse       `json:"latestWeighIn"`
+	Trend         []dailySummaryResponse `json:"trend"`
+}
+
+type weeklyReportResponse struct {
+	StartDate string                 `json:"startDate"`
+	Days      []dailySummaryResponse `json:"days"`
+}
+
+func toProfileResponse(profile domain.Profile) profileResponse {
+	return profileResponse{
+		Age:              profile.Age,
+		Sex:              string(profile.Sex),
+		HeightCm:         profile.HeightCm,
+		CurrentWeightKg:  profile.CurrentWeightKg,
+		BaselineActivity: string(profile.BaselineActivity),
+		UpdatedAt:        profile.UpdatedAt.Format(time.RFC3339),
+	}
+}
+
+func toExerciseResponse(exercise domain.ExerciseEntry) exerciseResponse {
+	return exerciseResponse{
+		ID:              exercise.ID,
+		Date:            domain.FormatDate(exercise.Date),
+		ActivityType:    string(exercise.ActivityType),
+		DurationMinutes: exercise.DurationMinutes,
+		DistanceKm:      exercise.DistanceKm,
+		StepCount:       exercise.StepCount,
+		Notes:           exercise.Notes,
+		CaloriesBurned:  exercise.CaloriesBurned,
+		CreatedAt:       exercise.CreatedAt.Format(time.RFC3339),
+	}
+}
+
+func toIntakeResponse(intake domain.IntakeDay) intakeResponse {
+	return intakeResponse{
+		Date:              domain.FormatDate(intake.Date),
+		BreakfastCalories: intake.BreakfastCalories,
+		LunchCalories:     intake.LunchCalories,
+		DinnerCalories:    intake.DinnerCalories,
+		SnacksCalories:    intake.SnacksCalories,
+		Notes:             intake.Notes,
+		TotalCalories:     intake.TotalCalories(),
+		UpdatedAt:         intake.UpdatedAt.Format(time.RFC3339),
+	}
+}
+
+func toWeighInResponse(weighIn domain.WeighIn) weighInResponse {
+	return weighInResponse{
+		ID:        weighIn.ID,
+		Date:      domain.FormatDate(weighIn.Date),
+		WeightKg:  weighIn.WeightKg,
+		Notes:     weighIn.Notes,
+		CreatedAt: weighIn.CreatedAt.Format(time.RFC3339),
+	}
+}
+
+func toDailySummaryResponse(summary domain.DailySummary) dailySummaryResponse {
+	return dailySummaryResponse{
+		Date:                domain.FormatDate(summary.Date),
+		IntakeCalories:      summary.IntakeCalories,
+		ExerciseCalories:    summary.ExerciseCalories,
+		MaintenanceCalories: summary.MaintenanceCalories,
+		TotalBurnCalories:   summary.TotalBurnCalories,
+		DeficitCalories:     summary.DeficitCalories,
+		ExpectedWeightKg:    summary.ExpectedWeightKg,
+		ActualWeightKg:      summary.ActualWeightKg,
+	}
+}
+
+func toDashboardResponse(dashboard domain.Dashboard) dashboardResponse {
+	var profile *profileResponse
+	if dashboard.Profile != nil {
+		response := toProfileResponse(*dashboard.Profile)
+		profile = &response
+	}
+
+	var intake *intakeResponse
+	if dashboard.Intake != nil {
+		response := toIntakeResponse(*dashboard.Intake)
+		intake = &response
+	}
+
+	exercises := make([]exerciseResponse, 0, len(dashboard.Exercises))
+	for _, item := range dashboard.Exercises {
+		exercises = append(exercises, toExerciseResponse(item))
+	}
+
+	trend := make([]dailySummaryResponse, 0, len(dashboard.Trend))
+	for _, item := range dashboard.Trend {
+		trend = append(trend, toDailySummaryResponse(item))
+	}
+
+	var latestWeighIn *weighInResponse
+	if dashboard.LatestWeighIn != nil {
+		response := toWeighInResponse(*dashboard.LatestWeighIn)
+		latestWeighIn = &response
+	}
+
+	return dashboardResponse{
+		Date:          domain.FormatDate(dashboard.Date),
+		Profile:       profile,
+		Intake:        intake,
+		Exercises:     exercises,
+		Summary:       toDailySummaryResponse(dashboard.Summary),
+		LatestWeighIn: latestWeighIn,
+		Trend:         trend,
+	}
+}
+
+func toWeeklyReportResponse(report domain.WeeklyReport) weeklyReportResponse {
+	days := make([]dailySummaryResponse, 0, len(report.Days))
+	for _, item := range report.Days {
+		days = append(days, toDailySummaryResponse(item))
+	}
+	return weeklyReportResponse{
+		StartDate: domain.FormatDate(report.StartDate),
+		Days:      days,
+	}
+}
+
+func queryDateParam(r *http.Request, key string, fallback time.Time) (time.Time, error) {
+	value := r.URL.Query().Get(key)
+	if value == "" {
+		return domain.NormalizeDate(fallback), nil
+	}
+	return domain.ParseDate(value)
+}
+
+func queryDateRange(r *http.Request, allowEmpty bool) (time.Time, time.Time, error) {
+	start := r.URL.Query().Get("start")
+	end := r.URL.Query().Get("end")
+
+	if start == "" && end == "" && allowEmpty {
+		today := domain.NormalizeDate(time.Now())
+		return today, today, nil
+	}
+	if start == "" || end == "" {
+		return time.Time{}, time.Time{}, errors.New("start and end query parameters are required")
+	}
+
+	startDate, err := domain.ParseDate(start)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid start: %w", err)
+	}
+	endDate, err := domain.ParseDate(end)
+	if err != nil {
+		return time.Time{}, time.Time{}, fmt.Errorf("invalid end: %w", err)
+	}
+	if endDate.Before(startDate) {
+		return time.Time{}, time.Time{}, errors.New("end must be on or after start")
+	}
+	return startDate, endDate, nil
+}
+
+func decodeJSON(r *http.Request, target any) error {
+	defer r.Body.Close()
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(target)
+}
+
+func writeBadRequest(w http.ResponseWriter, err error) {
+	writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+}
+
+func writeInternalError(w http.ResponseWriter, err error) {
+	log.Printf("internal error: %v", err)
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal server error"})
+}
+
+func writeDomainError(w http.ResponseWriter, err error) {
+	if service.IsValidationError(err) {
+		writeBadRequest(w, err)
+		return
+	}
+	writeInternalError(w, err)
+}
+
+func writeJSON(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func corsMiddleware(origin string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func loggingMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		next.ServeHTTP(w, r)
+		log.Printf("%s %s %dms", r.Method, r.URL.Path, time.Since(start).Milliseconds())
+	})
+}

@@ -1,0 +1,775 @@
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Card } from "./components/Card";
+import { LineChart } from "./components/LineChart";
+import { api, type Dashboard, type Exercise, type Profile, type WeeklyReport } from "./lib/api";
+import { formatCalories, formatCalorieStatus, formatWeight, shiftDate, shortDate, todayString } from "./lib/format";
+
+type ProfileForm = {
+  age: string;
+  sex: "male" | "female";
+  heightCm: string;
+  currentWeightKg: string;
+  baselineActivity: Profile["baselineActivity"];
+};
+
+type IntakeForm = {
+  breakfastCalories: string;
+  lunchCalories: string;
+  dinnerCalories: string;
+  snacksCalories: string;
+  notes: string;
+};
+
+type ExerciseForm = {
+  date: string;
+  activityType: "running" | "road_biking" | "walking" | "daily_walking" | "kettlebell" | "other_cardio";
+  durationMinutes: string;
+  distanceKm: string;
+  stepCount: string;
+  notes: string;
+};
+
+type WeighInForm = {
+  date: string;
+  weightKg: string;
+  notes: string;
+};
+
+const baselineActivityOptions: Array<{ value: Profile["baselineActivity"]; label: string }> = [
+  { value: "sedentary", label: "Sedentary" },
+  { value: "lightly_active", label: "Lightly active" },
+  { value: "moderately_active", label: "Moderately active" },
+  { value: "very_active", label: "Very active" },
+  { value: "extra_active", label: "Extra active" },
+];
+
+const activityTypeOptions: Array<{ value: ExerciseForm["activityType"]; label: string }> = [
+  { value: "running", label: "Running" },
+  { value: "road_biking", label: "Road biking" },
+  { value: "walking", label: "Walking" },
+  { value: "daily_walking", label: "Daily walking" },
+  { value: "kettlebell", label: "Kettlebell" },
+  { value: "other_cardio", label: "Other cardio" },
+];
+
+const emptyIntakeForm: IntakeForm = {
+  breakfastCalories: "0",
+  lunchCalories: "0",
+  dinnerCalories: "0",
+  snacksCalories: "0",
+  notes: "",
+};
+
+function usesDistance(activityType: ExerciseForm["activityType"]) {
+  return activityType === "running" || activityType === "road_biking" || activityType === "walking";
+}
+
+function usesStepCount(activityType: ExerciseForm["activityType"]) {
+  return activityType === "daily_walking";
+}
+
+function formatActivityType(activityType: ExerciseForm["activityType"]) {
+  const label = activityTypeOptions.find((option) => option.value === activityType)?.label;
+  return label ?? activityType.replace(/_/g, " ");
+}
+
+function formatExerciseMeta(exercise: Exercise) {
+  if (exercise.activityType === "daily_walking" && exercise.stepCount) {
+    return `${exercise.stepCount.toLocaleString()} steps`;
+  }
+
+  const details = [`${exercise.durationMinutes} min`];
+  if (exercise.distanceKm) {
+    details.push(`${exercise.distanceKm} km`);
+  }
+  return details.join(" • ");
+}
+
+function escapeCsvValue(value: string) {
+  return `"${value.replace(/"/g, '""')}"`;
+}
+
+function buildWeeklyReportCsv(report: WeeklyReport) {
+  const header = ["Date", "Intake", "Burn", "Status", "Expected", "Actual"];
+  const rows = report.days.map((day) => [
+    day.date,
+    formatCalories(day.intakeCalories),
+    formatCalories(day.totalBurnCalories),
+    formatCalorieStatus(day.deficitCalories),
+    formatWeight(day.expectedWeightKg),
+    formatWeight(day.actualWeightKg),
+  ]);
+
+  return [header, ...rows]
+    .map((row) => row.map((value) => escapeCsvValue(value)).join(","))
+    .join("\n");
+}
+
+function downloadWeeklyReportCsv(report: WeeklyReport) {
+  const endDate = shiftDate(report.startDate, 6);
+  const blob = new Blob(["\uFEFF", buildWeeklyReportCsv(report)], { type: "text/csv;charset=utf-8" });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+
+  link.href = objectUrl;
+  link.download = `weekly-report-${report.startDate}-to-${endDate}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(objectUrl);
+}
+
+function App() {
+  const today = todayString();
+  const [selectedDate, setSelectedDate] = useState(today);
+  const [reportStart, setReportStart] = useState(shiftDate(today, -6));
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null);
+  const [report, setReport] = useState<WeeklyReport | null>(null);
+  const [busy, setBusy] = useState(true);
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const [profileForm, setProfileForm] = useState<ProfileForm>({
+    age: "",
+    sex: "male",
+    heightCm: "",
+    currentWeightKg: "",
+    baselineActivity: "moderately_active",
+  });
+  const [intakeForm, setIntakeForm] = useState<IntakeForm>(emptyIntakeForm);
+  const [exerciseForm, setExerciseForm] = useState<ExerciseForm>({
+    date: today,
+    activityType: "running",
+    durationMinutes: "",
+    distanceKm: "",
+    stepCount: "",
+    notes: "",
+  });
+  const [weighInForm, setWeighInForm] = useState<WeighInForm>({
+    date: today,
+    weightKg: "",
+    notes: "",
+  });
+
+  useEffect(() => {
+    void refresh();
+  }, [selectedDate, reportStart]);
+
+  useEffect(() => {
+    if (dashboard?.profile) {
+      setProfileForm({
+        age: String(dashboard.profile.age),
+        sex: dashboard.profile.sex,
+        heightCm: String(dashboard.profile.heightCm),
+        currentWeightKg: String(dashboard.profile.currentWeightKg),
+        baselineActivity: dashboard.profile.baselineActivity,
+      });
+    }
+
+    if (dashboard?.intake) {
+      setIntakeForm({
+        breakfastCalories: String(dashboard.intake.breakfastCalories),
+        lunchCalories: String(dashboard.intake.lunchCalories),
+        dinnerCalories: String(dashboard.intake.dinnerCalories),
+        snacksCalories: String(dashboard.intake.snacksCalories),
+        notes: dashboard.intake.notes,
+      });
+    } else {
+      setIntakeForm(emptyIntakeForm);
+    }
+
+    setExerciseForm((current) => ({ ...current, date: selectedDate }));
+    setWeighInForm((current) => ({
+      ...current,
+      weightKg: dashboard?.latestWeighIn ? String(dashboard.latestWeighIn.weightKg) : current.weightKg,
+    }));
+  }, [dashboard, selectedDate]);
+
+  async function refresh() {
+    setBusy(true);
+    setError(null);
+    try {
+      const [nextDashboard, nextReport] = await Promise.all([
+        api.getDashboard(selectedDate),
+        api.getWeeklyReport(reportStart),
+      ]);
+      setDashboard(nextDashboard);
+      setReport(nextReport);
+    } catch (fetchError) {
+      setError(fetchError instanceof Error ? fetchError.message : "Unable to load health data.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitProfile(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting("profile");
+    setError(null);
+    try {
+      await api.saveProfile({
+        age: Number(profileForm.age),
+        sex: profileForm.sex,
+        heightCm: Number(profileForm.heightCm),
+        currentWeightKg: Number(profileForm.currentWeightKg),
+        baselineActivity: profileForm.baselineActivity,
+      });
+      await refresh();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Unable to save profile.");
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
+  async function submitIntake(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting("intake");
+    setError(null);
+    try {
+      await api.saveIntakeDay({
+        date: selectedDate,
+        breakfastCalories: Number(intakeForm.breakfastCalories),
+        lunchCalories: Number(intakeForm.lunchCalories),
+        dinnerCalories: Number(intakeForm.dinnerCalories),
+        snacksCalories: Number(intakeForm.snacksCalories),
+        notes: intakeForm.notes,
+      });
+      await refresh();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Unable to save intake.");
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
+  async function submitExercise(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting("exercise");
+    setError(null);
+    try {
+      const stepBasedActivity = usesStepCount(exerciseForm.activityType);
+      await api.createExercise({
+        date: exerciseForm.date,
+        activityType: exerciseForm.activityType,
+        durationMinutes: stepBasedActivity ? 0 : Number(exerciseForm.durationMinutes),
+        distanceKm: usesDistance(exerciseForm.activityType) && exerciseForm.distanceKm ? Number(exerciseForm.distanceKm) : null,
+        stepCount: stepBasedActivity && exerciseForm.stepCount ? Number(exerciseForm.stepCount) : null,
+        notes: exerciseForm.notes,
+      });
+      setExerciseForm((current) => ({
+        ...current,
+        durationMinutes: "",
+        distanceKm: "",
+        stepCount: "",
+        notes: "",
+      }));
+      await refresh();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Unable to save exercise.");
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
+  async function submitWeighIn(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting("weigh");
+    setError(null);
+    try {
+      await api.saveWeighIn({
+        date: weighInForm.date,
+        weightKg: Number(weighInForm.weightKg),
+        notes: weighInForm.notes,
+      });
+      await refresh();
+    } catch (submitError) {
+      setError(submitError instanceof Error ? submitError.message : "Unable to save weigh-in.");
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
+  const metricSummary = dashboard?.summary;
+  const exerciseUsesDistance = usesDistance(exerciseForm.activityType);
+  const exerciseUsesStepCount = usesStepCount(exerciseForm.activityType);
+  const chartPoints =
+    dashboard?.trend.map((day) => ({
+      label: shortDate(day.date),
+      expected: day.expectedWeightKg,
+      actual: day.actualWeightKg,
+    })) ?? [];
+
+  return (
+    <main className="px-4 py-6 text-[color:var(--ink)] sm:px-6 lg:px-10">
+      <div className="mx-auto max-w-7xl">
+        <header className="mb-6 overflow-hidden rounded-[36px] border border-[color:var(--line)] bg-[linear-gradient(135deg,rgba(255,255,255,0.86),rgba(247,220,205,0.72))] p-6 shadow-[0_24px_80px_rgba(25,22,17,0.08)]">
+          <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
+            <div className="max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-[0.28em] text-[color:var(--muted)]">Health monitor</p>
+              <h1 className="mt-3 text-4xl font-semibold tracking-tight text-[color:var(--ink)] sm:text-5xl">
+                Daily energy balance without the noise.
+              </h1>
+              <p className="mt-4 max-w-xl text-sm leading-6 text-[color:var(--muted)] sm:text-base">
+                Track meals, workouts, and weigh-ins on one local dashboard. The app estimates maintenance calories,
+                daily calorie status, and how your expected trend compares with reality.
+              </p>
+            </div>
+
+            <div className="grid gap-3 rounded-[28px] border border-white/70 bg-white/60 p-4 sm:grid-cols-2">
+              <label className="grid gap-2 text-sm">
+                <span className="font-medium text-[color:var(--muted)]">Focus date</span>
+                <input
+                  type="date"
+                  value={selectedDate}
+                  onChange={(event) => setSelectedDate(event.target.value)}
+                  className="rounded-2xl border border-[color:var(--line)] bg-white/80 px-3 py-2"
+                />
+              </label>
+              <label className="grid gap-2 text-sm">
+                <span className="font-medium text-[color:var(--muted)]">Weekly view starts</span>
+                <input
+                  type="date"
+                  value={reportStart}
+                  onChange={(event) => setReportStart(event.target.value)}
+                  className="rounded-2xl border border-[color:var(--line)] bg-white/80 px-3 py-2"
+                />
+              </label>
+            </div>
+          </div>
+        </header>
+
+        {error ? (
+          <div className="mb-5 rounded-3xl border border-[rgba(212,106,58,0.3)] bg-[rgba(255,240,233,0.9)] px-4 py-3 text-sm text-[color:var(--ink)]">
+            {error}
+          </div>
+        ) : null}
+
+        <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+          <MetricCard label="Intake" value={formatCalories(metricSummary?.intakeCalories)} tone="soft" />
+          <MetricCard label="Exercise Burn" value={formatCalories(metricSummary?.exerciseCalories)} tone="teal" />
+          <MetricCard label="Energy Status" value={formatCalorieStatus(metricSummary?.deficitCalories)} tone="amber" />
+          <MetricCard label="Expected Weight" value={formatWeight(metricSummary?.expectedWeightKg)} tone="strong" />
+        </section>
+
+        <section className="mt-5 grid gap-5 xl:grid-cols-[1.25fr_0.95fr]">
+          <Card title="Trend" eyebrow="Expected vs actual" className="min-h-[380px]">
+            {busy ? (
+              <LoadingPanel />
+            ) : (
+              <div className="space-y-4">
+                <LineChart points={chartPoints} />
+                <div className="grid gap-3 sm:grid-cols-3">
+                  <MiniStat label="Maintenance" value={formatCalories(metricSummary?.maintenanceCalories)} />
+                  <MiniStat label="Total Burn" value={formatCalories(metricSummary?.totalBurnCalories)} />
+                  <MiniStat label="Latest Weigh-In" value={formatWeight(dashboard?.latestWeighIn?.weightKg)} />
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card title="Exercises" eyebrow={selectedDate}>
+            {busy ? (
+              <LoadingPanel />
+            ) : dashboard?.exercises.length ? (
+              <div className="space-y-3">
+                {dashboard.exercises.map((exercise) => (
+                  <div
+                    key={exercise.id}
+                    className="rounded-[24px] border border-[color:var(--line)] bg-[color:var(--surface-strong)] px-4 py-3"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <div>
+                        <p className="text-base font-semibold text-[color:var(--ink)]">{formatActivityType(exercise.activityType)}</p>
+                        <p className="text-sm text-[color:var(--muted)]">{formatExerciseMeta(exercise)}</p>
+                      </div>
+                      <span className="rounded-full bg-[rgba(15,118,110,0.12)] px-3 py-1 text-sm font-semibold text-[color:var(--teal)]">
+                        {formatCalories(exercise.caloriesBurned)}
+                      </span>
+                    </div>
+                    {exercise.notes ? <p className="mt-2 text-sm text-[color:var(--muted)]">{exercise.notes}</p> : null}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <EmptyState text="No exercise logged for this date yet." />
+            )}
+          </Card>
+        </section>
+
+        <section className="mt-5 grid gap-5 lg:grid-cols-2 xl:grid-cols-4">
+          <Card title="Profile" eyebrow="Required for estimates">
+            <form className="space-y-3" onSubmit={submitProfile}>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Age">
+                  <input
+                    type="number"
+                    min="10"
+                    value={profileForm.age}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, age: event.target.value }))}
+                    className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                  />
+                </Field>
+                <Field label="Sex">
+                  <select
+                    value={profileForm.sex}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, sex: event.target.value as ProfileForm["sex"] }))}
+                    className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                  >
+                    <option value="male">Male</option>
+                    <option value="female">Female</option>
+                  </select>
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Height (cm)">
+                  <input
+                    type="number"
+                    min="100"
+                    value={profileForm.heightCm}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, heightCm: event.target.value }))}
+                    className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                  />
+                </Field>
+                <Field label="Current weight (kg)">
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="20"
+                    value={profileForm.currentWeightKg}
+                    onChange={(event) => setProfileForm((current) => ({ ...current, currentWeightKg: event.target.value }))}
+                    className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                  />
+                </Field>
+              </div>
+
+              <Field label="Baseline activity">
+                <select
+                  value={profileForm.baselineActivity}
+                  onChange={(event) =>
+                    setProfileForm((current) => ({
+                      ...current,
+                      baselineActivity: event.target.value as Profile["baselineActivity"],
+                    }))
+                  }
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                >
+                  {baselineActivityOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <button className="rounded-full bg-[color:var(--ink)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "profile"}>
+                {submitting === "profile" ? "Saving..." : "Save profile"}
+              </button>
+            </form>
+          </Card>
+
+          <Card title="Daily Intake" eyebrow={selectedDate}>
+            <form className="space-y-3" onSubmit={submitIntake}>
+              <div className="grid grid-cols-2 gap-3">
+                <MealInput label="Breakfast" value={intakeForm.breakfastCalories} onChange={(value) => setIntakeForm((current) => ({ ...current, breakfastCalories: value }))} />
+                <MealInput label="Lunch" value={intakeForm.lunchCalories} onChange={(value) => setIntakeForm((current) => ({ ...current, lunchCalories: value }))} />
+                <MealInput label="Dinner" value={intakeForm.dinnerCalories} onChange={(value) => setIntakeForm((current) => ({ ...current, dinnerCalories: value }))} />
+                <MealInput label="Snacks" value={intakeForm.snacksCalories} onChange={(value) => setIntakeForm((current) => ({ ...current, snacksCalories: value }))} />
+              </div>
+
+              <Field label="Notes">
+                <textarea
+                  rows={3}
+                  value={intakeForm.notes}
+                  onChange={(event) => setIntakeForm((current) => ({ ...current, notes: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
+
+              <div className="rounded-2xl bg-[rgba(212,106,58,0.08)] px-3 py-2 text-sm text-[color:var(--muted)]">
+                Total:{" "}
+                {formatCalories(
+                  Number(intakeForm.breakfastCalories || 0) +
+                    Number(intakeForm.lunchCalories || 0) +
+                    Number(intakeForm.dinnerCalories || 0) +
+                    Number(intakeForm.snacksCalories || 0),
+                )}
+              </div>
+
+              <button className="rounded-full bg-[color:var(--accent)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "intake"}>
+                {submitting === "intake" ? "Saving..." : "Save intake"}
+              </button>
+            </form>
+          </Card>
+
+          <Card title="Log Exercise" eyebrow="Calories burned">
+            <form className="space-y-3" onSubmit={submitExercise}>
+              <Field label="Date">
+                <input
+                  type="date"
+                  value={exerciseForm.date}
+                  onChange={(event) => setExerciseForm((current) => ({ ...current, date: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
+              <Field label="Activity type">
+                <select
+                  value={exerciseForm.activityType}
+                  onChange={(event) => {
+                    const nextActivityType = event.target.value as ExerciseForm["activityType"];
+                    setExerciseForm((current) => ({
+                      ...current,
+                      activityType: nextActivityType,
+                      durationMinutes: usesStepCount(nextActivityType) ? "" : current.durationMinutes,
+                      distanceKm: usesDistance(nextActivityType) ? current.distanceKm : "",
+                      stepCount: usesStepCount(nextActivityType) ? current.stepCount : "",
+                    }));
+                  }}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                >
+                  {activityTypeOptions.map((option) => (
+                    <option key={option.value} value={option.value}>
+                      {option.label}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              {exerciseUsesStepCount ? (
+                <div className="space-y-2">
+                  <Field label="Steps">
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={exerciseForm.stepCount}
+                      onChange={(event) => setExerciseForm((current) => ({ ...current, stepCount: event.target.value }))}
+                      className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                    />
+                  </Field>
+                  <p className="text-xs leading-5 text-[color:var(--muted)]">
+                    Daily walking estimates calories from your steps using your saved height and current weight.
+                  </p>
+                </div>
+              ) : (
+                <div className={`grid gap-3 ${exerciseUsesDistance ? "grid-cols-2" : "grid-cols-1"}`}>
+                  <Field label="Duration (min)">
+                    <input
+                      type="number"
+                      min="1"
+                      value={exerciseForm.durationMinutes}
+                      onChange={(event) => setExerciseForm((current) => ({ ...current, durationMinutes: event.target.value }))}
+                      className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                    />
+                  </Field>
+                  {exerciseUsesDistance ? (
+                    <Field label="Distance (km)">
+                      <input
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        value={exerciseForm.distanceKm}
+                        onChange={(event) => setExerciseForm((current) => ({ ...current, distanceKm: event.target.value }))}
+                        className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                      />
+                    </Field>
+                  ) : null}
+                </div>
+              )}
+
+              <Field label="Notes">
+                <textarea
+                  rows={3}
+                  value={exerciseForm.notes}
+                  onChange={(event) => setExerciseForm((current) => ({ ...current, notes: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
+
+              <button className="rounded-full bg-[color:var(--teal)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "exercise"}>
+                {submitting === "exercise" ? "Saving..." : "Log exercise"}
+              </button>
+            </form>
+          </Card>
+
+          <Card title="Morning Weigh-In" eyebrow="Actual weight">
+            <form className="space-y-3" onSubmit={submitWeighIn}>
+              <Field label="Date">
+                <input
+                  type="date"
+                  value={weighInForm.date}
+                  onChange={(event) => setWeighInForm((current) => ({ ...current, date: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
+              <Field label="Weight (kg)">
+                <input
+                  type="number"
+                  step="0.1"
+                  min="20"
+                  value={weighInForm.weightKg}
+                  onChange={(event) => setWeighInForm((current) => ({ ...current, weightKg: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
+              <Field label="Notes">
+                <textarea
+                  rows={3}
+                  value={weighInForm.notes}
+                  onChange={(event) => setWeighInForm((current) => ({ ...current, notes: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
+
+              <button className="rounded-full bg-[color:var(--gold)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "weigh"}>
+                {submitting === "weigh" ? "Saving..." : "Save weigh-in"}
+              </button>
+            </form>
+          </Card>
+        </section>
+
+        <section className="mt-5 grid gap-5 lg:grid-cols-[1.1fr_0.9fr]">
+          <Card title="Weekly Report" eyebrow={report ? `${report.startDate} to ${shiftDate(report.startDate, 6)}` : "7 days"}>
+            {busy ? (
+              <LoadingPanel />
+            ) : report?.days.length ? (
+              <div className="space-y-3">
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => downloadWeeklyReportCsv(report)}
+                    className="rounded-full border border-[color:var(--line)] bg-white px-4 py-2 text-sm font-semibold text-[color:var(--ink)]"
+                  >
+                    Export CSV
+                  </button>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="min-w-full border-separate border-spacing-y-2">
+                    <thead className="text-left text-xs uppercase tracking-[0.16em] text-[color:var(--muted)]">
+                      <tr>
+                        <th className="px-3">Date</th>
+                        <th className="px-3">Intake</th>
+                        <th className="px-3">Burn</th>
+                        <th className="px-3">Status</th>
+                        <th className="px-3">Expected</th>
+                        <th className="px-3">Actual</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {report.days.map((day) => (
+                        <tr key={day.date} className="rounded-2xl bg-white/70 text-sm">
+                          <td className="rounded-l-2xl px-3 py-3 font-semibold">{shortDate(day.date)}</td>
+                          <td className="px-3 py-3">{formatCalories(day.intakeCalories)}</td>
+                          <td className="px-3 py-3">{formatCalories(day.totalBurnCalories)}</td>
+                          <td className="px-3 py-3">{formatCalorieStatus(day.deficitCalories)}</td>
+                          <td className="px-3 py-3">{formatWeight(day.expectedWeightKg)}</td>
+                          <td className="rounded-r-2xl px-3 py-3">{formatWeight(day.actualWeightKg)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ) : (
+              <EmptyState text="No report data yet. Save a profile and start logging days." />
+            )}
+          </Card>
+
+          <Card title="Coaching Notes" eyebrow="Built-in suggestions">
+            <div className="space-y-3 text-sm leading-6 text-[color:var(--muted)]">
+              <Suggestion
+                title="Keep your profile current"
+                text="Maintenance and exercise estimates depend on body weight. Saving morning weigh-ins keeps the next calculations closer to reality."
+              />
+              <Suggestion
+                title="Use distance when it matters"
+                text="Running and cycling estimates improve when both duration and distance are present because the app derives a speed-based MET value."
+              />
+              <Suggestion
+                title="Look at trend, not one day"
+                text="Daily water retention can mask a calorie deficit. Compare the expected and actual lines across at least a week before adjusting assumptions."
+              />
+            </div>
+          </Card>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+function MetricCard({ label, value, tone }: { label: string; value: string; tone: "soft" | "teal" | "amber" | "strong" }) {
+  const tones = {
+    soft: "bg-white/70",
+    teal: "bg-[rgba(15,118,110,0.12)]",
+    amber: "bg-[rgba(185,133,18,0.14)]",
+    strong: "bg-[rgba(25,22,17,0.92)] text-white",
+  };
+
+  return (
+    <div className={`rounded-[28px] border border-[color:var(--line)] px-5 py-4 shadow-[0_12px_30px_rgba(25,22,17,0.05)] ${tones[tone]}`}>
+      <p className={`text-xs font-semibold uppercase tracking-[0.18em] ${tone === "strong" ? "text-white/60" : "text-[color:var(--muted)]"}`}>{label}</p>
+      <p className={`mt-3 text-3xl font-semibold tracking-tight ${tone === "strong" ? "text-white" : "text-[color:var(--ink)]"}`}>{value}</p>
+    </div>
+  );
+}
+
+function MiniStat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-[24px] border border-[color:var(--line)] bg-white/80 px-4 py-3">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[color:var(--muted)]">{label}</p>
+      <p className="mt-1 text-lg font-semibold text-[color:var(--ink)]">{value}</p>
+    </div>
+  );
+}
+
+function Field({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <label className="grid gap-2 text-sm">
+      <span className="font-medium text-[color:var(--muted)]">{label}</span>
+      {children}
+    </label>
+  );
+}
+
+function MealInput({ label, value, onChange }: { label: string; value: string; onChange: (value: string) => void }) {
+  return (
+    <Field label={label}>
+      <input
+        type="number"
+        min="0"
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+      />
+    </Field>
+  );
+}
+
+function LoadingPanel() {
+  return (
+    <div className="flex min-h-40 items-center justify-center text-sm text-[color:var(--muted)]">
+      Loading...
+    </div>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return (
+    <div className="flex min-h-40 items-center justify-center rounded-[24px] border border-dashed border-[color:var(--line)] text-sm text-[color:var(--muted)]">
+      {text}
+    </div>
+  );
+}
+
+function Suggestion({ title, text }: { title: string; text: string }) {
+  return (
+    <div className="rounded-[24px] border border-[color:var(--line)] bg-white/70 px-4 py-3">
+      <p className="font-semibold text-[color:var(--ink)]">{title}</p>
+      <p className="mt-1">{text}</p>
+    </div>
+  );
+}
+
+export default App;
