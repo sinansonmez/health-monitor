@@ -24,6 +24,14 @@ func (e ValidationError) Error() string {
 	return e.Message
 }
 
+type NotFoundError struct {
+	Message string
+}
+
+func (e NotFoundError) Error() string {
+	return e.Message
+}
+
 func NewValidationError(message string) error {
 	return ValidationError{Message: message}
 }
@@ -33,10 +41,20 @@ func IsValidationError(err error) bool {
 	return errors.As(err, &target)
 }
 
+func NewNotFoundError(message string) error {
+	return NotFoundError{Message: message}
+}
+
+func IsNotFoundError(err error) bool {
+	var target NotFoundError
+	return errors.As(err, &target)
+}
+
 type Store interface {
 	GetProfile(ctx context.Context) (*domain.Profile, error)
 	UpsertProfile(ctx context.Context, profile domain.Profile) (*domain.Profile, error)
 	CreateExercise(ctx context.Context, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error)
+	DeleteExercise(ctx context.Context, id int64) (bool, error)
 	ListExercises(ctx context.Context, start, end time.Time) ([]domain.ExerciseEntry, error)
 	GetIntakeDay(ctx context.Context, day time.Time) (*domain.IntakeDay, error)
 	UpsertIntakeDay(ctx context.Context, intake domain.IntakeDay) (*domain.IntakeDay, error)
@@ -95,6 +113,21 @@ func (s *HealthService) LogExercise(ctx context.Context, exercise domain.Exercis
 	exercise.Date = domain.NormalizeDate(exercise.Date)
 	exercise.CaloriesBurned = calories
 	return s.store.CreateExercise(ctx, exercise)
+}
+
+func (s *HealthService) DeleteExercise(ctx context.Context, id int64) error {
+	if id <= 0 {
+		return NewValidationError("exercise id must be positive")
+	}
+
+	deleted, err := s.store.DeleteExercise(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !deleted {
+		return NewNotFoundError("exercise not found")
+	}
+	return nil
 }
 
 func prepareExerciseForLogging(profile domain.Profile, exercise domain.ExerciseEntry) (domain.ExerciseEntry, error) {

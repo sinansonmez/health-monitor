@@ -130,6 +130,25 @@ func (s *PostgresStore) CreateExercise(ctx context.Context, exercise domain.Exer
 	return &saved, nil
 }
 
+func (s *PostgresStore) DeleteExercise(ctx context.Context, id int64) (bool, error) {
+	const query = `
+		DELETE FROM exercise_entries
+		WHERE id = $1
+	`
+
+	result, err := s.db.ExecContext(ctx, query, id)
+	if err != nil {
+		return false, fmt.Errorf("delete exercise: %w", err)
+	}
+
+	rowsAffected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("delete exercise rows affected: %w", err)
+	}
+
+	return rowsAffected > 0, nil
+}
+
 func (s *PostgresStore) ListExercises(ctx context.Context, start, end time.Time) ([]domain.ExerciseEntry, error) {
 	const query = `
 		SELECT id, log_date, activity_type, duration_minutes, distance_km, step_count, COALESCE(notes, ''), calories_burned, created_at

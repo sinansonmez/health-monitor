@@ -2,11 +2,14 @@
 
 Health Monitor is a local calorie, activity, and weight tracking app built with Go, PostgreSQL, React, Tailwind, and Vite. It is designed for one user and focuses on a simple workflow: save a profile, log intake and activity, record weigh-ins, and compare expected weight trend against actual measurements.
 
+Current release: `0.2.0` (2026-04-07)
+
 ## Features
 
 - Single-user profile with maintenance calorie estimation
 - Daily intake logging by meal
 - Exercise logging with calorie estimation
+- Exercise deletion directly from the daily `Exercises` card
 - Step-based `daily_walking` activity support
 - Morning weigh-in tracking
 - Expected vs actual weight trend chart
@@ -66,6 +69,7 @@ Default endpoints:
 - PostgreSQL: `localhost:5432`
 
 If you want to expose the app on another host or LAN IP, set `APP_HOST` before starting Compose.
+If the frontend is loaded from a non-default origin such as `http://192.168.1.59:7000`, also set `CORS_ORIGIN` to that exact frontend origin so browser requests to the backend are allowed.
 
 ### Without Docker
 
@@ -98,6 +102,12 @@ Backend environment variables:
 - `DATABASE_URL`: PostgreSQL connection string
 - `STATIC_DIR`: built frontend directory, default `../frontend/dist`
 - `CORS_ORIGIN`: allowed frontend origin, default `http://localhost:7000`
+
+Example for a LAN frontend:
+
+```bash
+export CORS_ORIGIN=http://192.168.1.59:7000
+```
 
 Docker Compose defaults:
 
@@ -154,6 +164,7 @@ The Weekly Report card includes an `Export CSV` button. It exports the visible r
 - `PUT /api/profile`
 - `GET /api/exercises`
 - `POST /api/exercises`
+- `DELETE /api/exercises/{id}`
 - `GET /api/intake-days`
 - `POST /api/intake-days`
 - `GET /api/weigh-ins`

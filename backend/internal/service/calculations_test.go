@@ -235,11 +235,57 @@ func TestValidateExerciseDailyWalkingRequiresSteps(t *testing.T) {
 	}
 }
 
+func TestDeleteExercise(t *testing.T) {
+	var deletedID int64
+	service := NewHealthService(stubStore{
+		deleteExerciseFn: func(_ context.Context, id int64) (bool, error) {
+			deletedID = id
+			return true, nil
+		},
+	})
+
+	if err := service.DeleteExercise(context.Background(), 42); err != nil {
+		t.Fatalf("DeleteExercise() error = %v, want nil", err)
+	}
+	if deletedID != 42 {
+		t.Fatalf("DeleteExercise() id = %d, want 42", deletedID)
+	}
+}
+
+func TestDeleteExerciseMissingEntry(t *testing.T) {
+	service := NewHealthService(stubStore{
+		deleteExerciseFn: func(context.Context, int64) (bool, error) {
+			return false, nil
+		},
+	})
+
+	err := service.DeleteExercise(context.Background(), 99)
+	if err == nil {
+		t.Fatal("DeleteExercise() error = nil, want not found error")
+	}
+	if !IsNotFoundError(err) {
+		t.Fatalf("DeleteExercise() error = %v, want not found error", err)
+	}
+}
+
+func TestDeleteExerciseRejectsInvalidID(t *testing.T) {
+	service := NewHealthService(stubStore{})
+
+	err := service.DeleteExercise(context.Background(), 0)
+	if err == nil {
+		t.Fatal("DeleteExercise() error = nil, want validation error")
+	}
+	if !IsValidationError(err) {
+		t.Fatalf("DeleteExercise() error = %v, want validation error", err)
+	}
+}
+
 type stubStore struct {
-	profile    *domain.Profile
-	intakeDays []domain.IntakeDay
-	exercises  []domain.ExerciseEntry
-	weighIns   []domain.WeighIn
+	profile          *domain.Profile
+	intakeDays       []domain.IntakeDay
+	exercises        []domain.ExerciseEntry
+	weighIns         []domain.WeighIn
+	deleteExerciseFn func(context.Context, int64) (bool, error)
 }
 
 func (s stubStore) GetProfile(context.Context) (*domain.Profile, error) {
@@ -252,6 +298,13 @@ func (s stubStore) UpsertProfile(context.Context, domain.Profile) (*domain.Profi
 
 func (s stubStore) CreateExercise(context.Context, domain.ExerciseEntry) (*domain.ExerciseEntry, error) {
 	panic("unexpected call to CreateExercise")
+}
+
+func (s stubStore) DeleteExercise(ctx context.Context, id int64) (bool, error) {
+	if s.deleteExerciseFn != nil {
+		return s.deleteExerciseFn(ctx, id)
+	}
+	panic("unexpected call to DeleteExercise")
 }
 
 func (s stubStore) ListExercises(context.Context, time.Time, time.Time) ([]domain.ExerciseEntry, error) {

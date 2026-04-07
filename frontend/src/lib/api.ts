@@ -116,6 +116,12 @@ export const api = {
       body: JSON.stringify(payload),
     }) as Promise<Exercise>;
   },
+  async deleteExercise(id: number) {
+    await request<null>(`/api/exercises/${id}`, {
+      method: "DELETE",
+      allowNoContent: true,
+    });
+  },
   saveWeighIn(payload: Omit<WeighIn, "id" | "createdAt">) {
     return request<WeighIn>("/api/weigh-ins", {
       method: "POST",

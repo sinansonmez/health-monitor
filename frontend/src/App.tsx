@@ -272,6 +272,19 @@ function App() {
     }
   }
 
+  async function deleteExerciseEntry(exercise: Exercise) {
+    setSubmitting(`delete-exercise-${exercise.id}`);
+    setError(null);
+    try {
+      await api.deleteExercise(exercise.id);
+      await refresh();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : "Unable to delete exercise.");
+    } finally {
+      setSubmitting(null);
+    }
+  }
+
   async function submitWeighIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitting("weigh");
@@ -378,16 +391,27 @@ function App() {
                     key={exercise.id}
                     className="rounded-[24px] border border-[color:var(--line)] bg-[color:var(--surface-strong)] px-4 py-3"
                   >
-                    <div className="flex items-center justify-between gap-3">
-                      <div>
+                    <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0">
                         <p className="text-base font-semibold text-[color:var(--ink)]">{formatActivityType(exercise.activityType)}</p>
-                        <p className="text-sm text-[color:var(--muted)]">{formatExerciseMeta(exercise)}</p>
+                        <p className="break-words text-sm text-[color:var(--muted)]">{formatExerciseMeta(exercise)}</p>
                       </div>
-                      <span className="rounded-full bg-[rgba(15,118,110,0.12)] px-3 py-1 text-sm font-semibold text-[color:var(--teal)]">
-                        {formatCalories(exercise.caloriesBurned)}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="self-start rounded-full bg-[rgba(15,118,110,0.12)] px-3 py-1 text-sm font-semibold text-[color:var(--teal)] sm:self-auto">
+                          {formatCalories(exercise.caloriesBurned)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => void deleteExerciseEntry(exercise)}
+                          disabled={submitting === `delete-exercise-${exercise.id}`}
+                          className="rounded-full border border-[rgba(212,106,58,0.24)] bg-white px-3 py-1 text-sm font-semibold text-[color:var(--accent)] transition hover:bg-[rgba(212,106,58,0.08)] disabled:cursor-not-allowed disabled:opacity-60"
+                          aria-label={`Delete ${formatActivityType(exercise.activityType)} exercise`}
+                        >
+                          {submitting === `delete-exercise-${exercise.id}` ? "Deleting..." : "Delete"}
+                        </button>
+                      </div>
                     </div>
-                    {exercise.notes ? <p className="mt-2 text-sm text-[color:var(--muted)]">{exercise.notes}</p> : null}
+                    {exercise.notes ? <p className="mt-2 break-words text-sm text-[color:var(--muted)]">{exercise.notes}</p> : null}
                   </div>
                 ))}
               </div>

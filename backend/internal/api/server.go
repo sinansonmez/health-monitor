@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
 
 	"health-monitor/backend/internal/config"
@@ -32,6 +33,7 @@ func NewHandler(cfg config.Config, svc *service.HealthService) http.Handler {
 	mux.HandleFunc("PUT /api/profile", handler.handlePutProfile)
 	mux.HandleFunc("GET /api/exercises", handler.handleListExercises)
 	mux.HandleFunc("POST /api/exercises", handler.handleCreateExercise)
+	mux.HandleFunc("DELETE /api/exercises/{id}", handler.handleDeleteExercise)
 	mux.HandleFunc("GET /api/intake-days", handler.handleGetIntakeDay)
 	mux.HandleFunc("POST /api/intake-days", handler.handleUpsertIntakeDay)
 	mux.HandleFunc("GET /api/weigh-ins", handler.handleListWeighIns)
@@ -129,6 +131,21 @@ func (h *Handler) handleCreateExercise(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, toExerciseResponse(*saved))
+}
+
+func (h *Handler) handleDeleteExercise(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeBadRequest(w, errors.New("exercise id must be a number"))
+		return
+	}
+
+	if err := h.service.DeleteExercise(r.Context(), id); err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *Handler) handleGetIntakeDay(w http.ResponseWriter, r *http.Request) {
@@ -550,6 +567,10 @@ func writeDomainError(w http.ResponseWriter, err error) {
 		writeBadRequest(w, err)
 		return
 	}
+	if service.IsNotFoundError(err) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+		return
+	}
 	writeInternalError(w, err)
 }
 
@@ -564,7 +585,7 @@ func corsMiddleware(origin string, next http.Handler) http.Handler {
 		if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 		}
-		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,OPTIONS")
+		w.Header().Set("Access-Control-Allow-Methods", "GET,POST,PUT,DELETE,OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
