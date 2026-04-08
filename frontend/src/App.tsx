@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Card } from "./components/Card";
 import { LineChart } from "./components/LineChart";
-import { api, type Dashboard, type Exercise, type Profile, type WeeklyReport } from "./lib/api";
-import { formatCalories, formatCalorieStatus, formatWeight, shiftDate, shortDate, todayString } from "./lib/format";
+import { MonthlyTrendChart } from "./components/MonthlyTrendChart";
+import { api, type Dashboard, type Exercise, type MonthlyReport, type MonthlyReportMonth, type Profile, type WeeklyReport } from "./lib/api";
+import { formatCalories, formatCalorieStatus, formatLongMonthYear, formatMonthYear, formatWeight, shiftDate, shortDate, todayString } from "./lib/format";
 
 type ProfileForm = {
   age: string;
@@ -34,6 +35,8 @@ type WeighInForm = {
   weightKg: string;
   notes: string;
 };
+
+type MonthlyRange = 3 | 6;
 
 const baselineActivityOptions: Array<{ value: Profile["baselineActivity"]; label: string }> = [
   { value: "sedentary", label: "Sedentary" },
@@ -119,12 +122,55 @@ function downloadWeeklyReportCsv(report: WeeklyReport) {
   URL.revokeObjectURL(objectUrl);
 }
 
+function formatSignedCalories(value: number | null | undefined) {
+  if (value === null || value === undefined) {
+    return "--";
+  }
+
+  const rounded = Math.round(value);
+  if (rounded === 0) {
+    return "0 kcal";
+  }
+
+  return `${rounded > 0 ? "+" : "-"}${Math.abs(rounded).toLocaleString()} kcal`;
+}
+
+function formatWeightDelta(value: number | null | undefined) {
+  if (value === null || value === undefined) {
+    return "--";
+  }
+
+  if (value === 0) {
+    return "0.0 kg";
+  }
+
+  return `${value > 0 ? "+" : "-"}${Math.abs(value).toFixed(1)} kg`;
+}
+
+function buildMonthlyComparison(current: MonthlyReportMonth | null, previous: MonthlyReportMonth | null) {
+  if (!current || !previous) {
+    return null;
+  }
+
+  return {
+    intake: current.totalIntakeCalories - previous.totalIntakeCalories,
+    burn: current.totalBurnCalories - previous.totalBurnCalories,
+    net: current.netCalories - previous.netCalories,
+    weightChange:
+      current.weightChangeKg === null || previous.weightChangeKg === null
+        ? null
+        : current.weightChangeKg - previous.weightChangeKg,
+  };
+}
+
 function App() {
   const today = todayString();
   const [selectedDate, setSelectedDate] = useState(today);
   const [reportStart, setReportStart] = useState(shiftDate(today, -6));
+  const [monthlyRange, setMonthlyRange] = useState<MonthlyRange>(3);
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [report, setReport] = useState<WeeklyReport | null>(null);
+  const [monthlyReport, setMonthlyReport] = useState<MonthlyReport | null>(null);
   const [busy, setBusy] = useState(true);
   const [submitting, setSubmitting] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -153,7 +199,7 @@ function App() {
 
   useEffect(() => {
     void refresh();
-  }, [selectedDate, reportStart]);
+  }, [selectedDate, reportStart, monthlyRange]);
 
   useEffect(() => {
     if (dashboard?.profile) {
@@ -189,12 +235,14 @@ function App() {
     setBusy(true);
     setError(null);
     try {
-      const [nextDashboard, nextReport] = await Promise.all([
+      const [nextDashboard, nextReport, nextMonthlyReport] = await Promise.all([
         api.getDashboard(selectedDate),
         api.getWeeklyReport(reportStart),
+        api.getMonthlyReport(selectedDate, monthlyRange),
       ]);
       setDashboard(nextDashboard);
       setReport(nextReport);
+      setMonthlyReport(nextMonthlyReport);
     } catch (fetchError) {
       setError(fetchError instanceof Error ? fetchError.message : "Unable to load health data.");
     } finally {
@@ -312,6 +360,18 @@ function App() {
       expected: day.expectedWeightKg,
       actual: day.actualWeightKg,
     })) ?? [];
+  const monthlyTrendPoints =
+    monthlyReport?.dailyTrend.map((day) => ({
+      date: day.date,
+      expected: day.expectedWeightKg,
+      actual: day.actualWeightKg,
+      netCalories: -day.deficitCalories,
+      isMonthStart: day.date.endsWith("-01"),
+    })) ?? [];
+  const monthlyMonths = monthlyReport?.months ?? [];
+  const latestMonth = monthlyMonths.length > 0 ? monthlyMonths[monthlyMonths.length - 1] : null;
+  const previousMonth = monthlyMonths.length > 1 ? monthlyMonths[monthlyMonths.length - 2] : null;
+  const monthlyComparison = buildMonthlyComparison(latestMonth, previousMonth);
 
   return (
     <main className="px-4 py-6 text-[color:var(--ink)] sm:px-6 lg:px-10">
@@ -718,6 +778,129 @@ function App() {
             </div>
           </Card>
         </section>
+
+        <section className="mt-5">
+          <Card
+            title="Monthly Trends"
+            eyebrow={monthlyReport ? `${formatMonthYear(monthlyReport.startDate)} to ${formatLongMonthYear(monthlyReport.endDate)}` : "Last 3 months"}
+            className="overflow-hidden"
+          >
+            <div className="space-y-5">
+              <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+                <div className="max-w-2xl space-y-1">
+                  <p className="text-sm font-medium text-[color:var(--ink)]">Long-range energy balance</p>
+                  <p className="text-sm leading-6 text-[color:var(--muted)]">
+                    Compare month-over-month calorie balance, logging coverage, and how your actual scale trend tracks against the expected line.
+                  </p>
+                </div>
+
+                <div className="inline-flex rounded-full border border-[color:var(--line)] bg-white/80 p-1">
+                  {[3, 6].map((option) => (
+                    <button
+                      key={option}
+                      type="button"
+                      onClick={() => setMonthlyRange(option as MonthlyRange)}
+                      className={`rounded-full px-4 py-2 text-sm font-semibold transition ${
+                        monthlyRange === option
+                          ? "bg-[color:var(--ink)] text-white"
+                          : "text-[color:var(--muted)] hover:bg-[rgba(25,22,17,0.06)]"
+                      }`}
+                    >
+                      Last {option} months
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {busy ? (
+                <LoadingPanel />
+              ) : (
+                <>
+                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
+                    <ComparisonStat
+                      label="Intake vs previous"
+                      value={monthlyComparison ? formatSignedCalories(monthlyComparison.intake) : "--"}
+                      hint={latestMonth && previousMonth ? `${formatMonthYear(latestMonth.startDate)} vs ${formatMonthYear(previousMonth.startDate)}` : "Need two months of data"}
+                    />
+                    <ComparisonStat
+                      label="Burn vs previous"
+                      value={monthlyComparison ? formatSignedCalories(monthlyComparison.burn) : "--"}
+                      hint="Maintenance plus logged exercise"
+                    />
+                    <ComparisonStat
+                      label="Net vs previous"
+                      value={monthlyComparison ? formatSignedCalories(monthlyComparison.net) : "--"}
+                      hint="Logged intake minus burn"
+                    />
+                    <ComparisonStat
+                      label="Weight-change delta"
+                      value={monthlyComparison ? formatWeightDelta(monthlyComparison.weightChange) : "--"}
+                      hint="Actual change only"
+                    />
+                  </div>
+
+                  <MonthlyTrendChart points={monthlyTrendPoints} />
+
+                  <div className="overflow-x-auto">
+                    <table className="min-w-full border-separate border-spacing-y-2">
+                      <thead className="text-left text-xs uppercase tracking-[0.16em] text-[color:var(--muted)]">
+                        <tr>
+                          <th className="px-3">Month</th>
+                          <th className="px-3">Coverage</th>
+                          <th className="px-3">Intake</th>
+                          <th className="px-3">Exercise</th>
+                          <th className="px-3">Burn</th>
+                          <th className="px-3">Net</th>
+                          <th className="px-3">Weight</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {monthlyReport?.months.map((month) => (
+                          <tr key={month.label} className="align-top rounded-2xl bg-white/70 text-sm">
+                            <td className="rounded-l-2xl px-3 py-3">
+                              <p className="font-semibold text-[color:var(--ink)]">{formatLongMonthYear(month.startDate)}</p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">
+                                {month.startDate} to {month.endDate}
+                              </p>
+                            </td>
+                            <td className="px-3 py-3">
+                              <p className="font-medium text-[color:var(--ink)]">{month.daysLogged} logged days</p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">{month.weighInCount} weigh-ins</p>
+                            </td>
+                            <td className="px-3 py-3">
+                              <p>{formatCalories(month.totalIntakeCalories)}</p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">avg {formatCalories(month.averageDailyIntakeCalories)}</p>
+                            </td>
+                            <td className="px-3 py-3">
+                              <p>{formatCalories(month.totalExerciseCalories)}</p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">logged movement</p>
+                            </td>
+                            <td className="px-3 py-3">
+                              <p>{formatCalories(month.totalBurnCalories)}</p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">avg {formatCalories(month.averageDailyBurnCalories)}</p>
+                            </td>
+                            <td className="px-3 py-3">
+                              <p className={month.netCalories > 0 ? "text-[color:var(--accent)]" : month.netCalories < 0 ? "text-[color:var(--teal)]" : ""}>
+                                {formatSignedCalories(month.netCalories)}
+                              </p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">avg {formatSignedCalories(month.averageDailyNetCalories)}</p>
+                            </td>
+                            <td className="rounded-r-2xl px-3 py-3">
+                              <p>
+                                {formatWeight(month.startWeightKg)} to {formatWeight(month.endWeightKg)}
+                              </p>
+                              <p className="mt-1 text-xs text-[color:var(--muted)]">{formatWeightDelta(month.weightChangeKg)}</p>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
+            </div>
+          </Card>
+        </section>
       </div>
     </main>
   );
@@ -744,6 +927,16 @@ function MiniStat({ label, value }: { label: string; value: string }) {
     <div className="rounded-[24px] border border-[color:var(--line)] bg-white/80 px-4 py-3">
       <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[color:var(--muted)]">{label}</p>
       <p className="mt-1 text-lg font-semibold text-[color:var(--ink)]">{value}</p>
+    </div>
+  );
+}
+
+function ComparisonStat({ label, value, hint }: { label: string; value: string; hint: string }) {
+  return (
+    <div className="rounded-[24px] border border-[color:var(--line)] bg-[color:var(--surface-strong)] px-4 py-3">
+      <p className="text-xs font-semibold uppercase tracking-[0.16em] text-[color:var(--muted)]">{label}</p>
+      <p className="mt-2 text-2xl font-semibold tracking-tight text-[color:var(--ink)]">{value}</p>
+      <p className="mt-2 text-xs leading-5 text-[color:var(--muted)]">{hint}</p>
     </div>
   );
 }

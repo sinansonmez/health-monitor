@@ -40,6 +40,7 @@ func NewHandler(cfg config.Config, svc *service.HealthService) http.Handler {
 	mux.HandleFunc("POST /api/weigh-ins", handler.handleUpsertWeighIn)
 	mux.HandleFunc("GET /api/dashboard", handler.handleDashboard)
 	mux.HandleFunc("GET /api/reports/weekly", handler.handleWeeklyReport)
+	mux.HandleFunc("GET /api/reports/monthly", handler.handleMonthlyReport)
 	mux.Handle("/", handler.staticHandler())
 
 	return loggingMiddleware(corsMiddleware(cfg.CORSOrigin, mux))
@@ -278,6 +279,28 @@ func (h *Handler) handleWeeklyReport(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, toWeeklyReportResponse(*report))
 }
 
+func (h *Handler) handleMonthlyReport(w http.ResponseWriter, r *http.Request) {
+	start, err := queryDateParam(r, "start", time.Now())
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	months, err := queryIntParam(r, "months", 3)
+	if err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	report, err := h.service.MonthlyReport(r.Context(), start, months)
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toMonthlyReportResponse(*report))
+}
+
 func (h *Handler) staticHandler() http.Handler {
 	if _, err := os.Stat(h.config.StaticDir); err != nil {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -400,6 +423,31 @@ type weeklyReportResponse struct {
 	Days      []dailySummaryResponse `json:"days"`
 }
 
+type monthlyReportMonthResponse struct {
+	Label                      string   `json:"label"`
+	StartDate                  string   `json:"startDate"`
+	EndDate                    string   `json:"endDate"`
+	DaysLogged                 int      `json:"daysLogged"`
+	WeighInCount               int      `json:"weighInCount"`
+	TotalIntakeCalories        int      `json:"totalIntakeCalories"`
+	TotalExerciseCalories      int      `json:"totalExerciseCalories"`
+	TotalBurnCalories          int      `json:"totalBurnCalories"`
+	NetCalories                int      `json:"netCalories"`
+	AverageDailyIntakeCalories float64  `json:"averageDailyIntakeCalories"`
+	AverageDailyBurnCalories   float64  `json:"averageDailyBurnCalories"`
+	AverageDailyNetCalories    float64  `json:"averageDailyNetCalories"`
+	StartWeightKg              *float64 `json:"startWeightKg"`
+	EndWeightKg                *float64 `json:"endWeightKg"`
+	WeightChangeKg             *float64 `json:"weightChangeKg"`
+}
+
+type monthlyReportResponse struct {
+	StartDate  string                       `json:"startDate"`
+	EndDate    string                       `json:"endDate"`
+	Months     []monthlyReportMonthResponse `json:"months"`
+	DailyTrend []dailySummaryResponse       `json:"dailyTrend"`
+}
+
 func toProfileResponse(profile domain.Profile) profileResponse {
 	return profileResponse{
 		Age:              profile.Age,
@@ -512,6 +560,45 @@ func toWeeklyReportResponse(report domain.WeeklyReport) weeklyReportResponse {
 	}
 }
 
+func toMonthlyReportMonthResponse(month domain.MonthlyReportMonth) monthlyReportMonthResponse {
+	return monthlyReportMonthResponse{
+		Label:                      month.Label,
+		StartDate:                  domain.FormatDate(month.StartDate),
+		EndDate:                    domain.FormatDate(month.EndDate),
+		DaysLogged:                 month.DaysLogged,
+		WeighInCount:               month.WeighInCount,
+		TotalIntakeCalories:        month.TotalIntakeCalories,
+		TotalExerciseCalories:      month.TotalExerciseCalories,
+		TotalBurnCalories:          month.TotalBurnCalories,
+		NetCalories:                month.NetCalories,
+		AverageDailyIntakeCalories: month.AverageDailyIntakeCalories,
+		AverageDailyBurnCalories:   month.AverageDailyBurnCalories,
+		AverageDailyNetCalories:    month.AverageDailyNetCalories,
+		StartWeightKg:              month.StartWeightKg,
+		EndWeightKg:                month.EndWeightKg,
+		WeightChangeKg:             month.WeightChangeKg,
+	}
+}
+
+func toMonthlyReportResponse(report domain.MonthlyReport) monthlyReportResponse {
+	months := make([]monthlyReportMonthResponse, 0, len(report.Months))
+	for _, item := range report.Months {
+		months = append(months, toMonthlyReportMonthResponse(item))
+	}
+
+	dailyTrend := make([]dailySummaryResponse, 0, len(report.DailyTrend))
+	for _, item := range report.DailyTrend {
+		dailyTrend = append(dailyTrend, toDailySummaryResponse(item))
+	}
+
+	return monthlyReportResponse{
+		StartDate:  domain.FormatDate(report.StartDate),
+		EndDate:    domain.FormatDate(report.EndDate),
+		Months:     months,
+		DailyTrend: dailyTrend,
+	}
+}
+
 func queryDateParam(r *http.Request, key string, fallback time.Time) (time.Time, error) {
 	value := r.URL.Query().Get(key)
 	if value == "" {
@@ -544,6 +631,19 @@ func queryDateRange(r *http.Request, allowEmpty bool) (time.Time, time.Time, err
 		return time.Time{}, time.Time{}, errors.New("end must be on or after start")
 	}
 	return startDate, endDate, nil
+}
+
+func queryIntParam(r *http.Request, key string, fallback int) (int, error) {
+	value := r.URL.Query().Get(key)
+	if value == "" {
+		return fallback, nil
+	}
+
+	parsed, err := strconv.Atoi(value)
+	if err != nil {
+		return 0, fmt.Errorf("invalid %s: must be a number", key)
+	}
+	return parsed, nil
 }
 
 func decodeJSON(r *http.Request, target any) error {

@@ -14,6 +14,7 @@ Current release: `0.2.0` (2026-04-07)
 - Morning weigh-in tracking
 - Expected vs actual weight trend chart
 - Weekly report table with CSV export
+- Monthly trends report with 3-month and 6-month views
 
 ## How the app calculates things
 
@@ -171,6 +172,7 @@ The Weekly Report card includes an `Export CSV` button. It exports the visible r
 - `POST /api/weigh-ins`
 - `GET /api/dashboard?date=YYYY-MM-DD`
 - `GET /api/reports/weekly?start=YYYY-MM-DD`
+- `GET /api/reports/monthly?start=YYYY-MM-DD&months=3|6`
 
 ## Production image
 

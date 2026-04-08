@@ -6,6 +6,19 @@ The format is based on Keep a Changelog, with a simple unreleased-first structur
 
 ## [Unreleased]
 
+### Added
+
+- Monthly trends report with 3-month and 6-month views, month-over-month comparisons, and a daily net-calorie plus weight chart
+
+### Changed
+
+- Frontend dashboard now loads monthly analytics alongside the existing weekly report
+
+### Fixed
+
+- Frontend API requests now default to relative `/api` paths so LAN access does not fall back to `localhost`
+- Vite development server now proxies `/api` requests to the configured backend target
+
 ## [0.2.1] - 2026-04-08
 
 ### Changed

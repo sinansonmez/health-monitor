@@ -14,6 +14,8 @@ const (
 	dailyWalkingCadenceStepsPerMinute = 100.0
 	maleStepLengthFactor              = 0.415
 	femaleStepLengthFactor            = 0.413
+	defaultMonthlyReportMonths        = 3
+	extendedMonthlyReportMonths       = 6
 )
 
 type ValidationError struct {
@@ -262,6 +264,57 @@ func (s *HealthService) WeeklyReport(ctx context.Context, start time.Time) (*dom
 	return &domain.WeeklyReport{StartDate: start, Days: days}, nil
 }
 
+func (s *HealthService) MonthlyReport(ctx context.Context, focusDate time.Time, months int) (*domain.MonthlyReport, error) {
+	if months != defaultMonthlyReportMonths && months != extendedMonthlyReportMonths {
+		return nil, NewValidationError("months must be 3 or 6")
+	}
+
+	focusDate = domain.NormalizeDate(focusDate)
+	lastMonthStart := domain.NormalizeMonthStart(focusDate)
+	start := lastMonthStart.AddDate(0, -(months - 1), 0)
+	end := domain.EndOfMonth(lastMonthStart)
+
+	today := domain.NormalizeDate(time.Now())
+	if domain.NormalizeMonthStart(today).Equal(lastMonthStart) {
+		if today.Before(end) {
+			end = today
+		}
+		if focusDate.Before(end) {
+			end = focusDate
+		}
+	}
+
+	profile, err := s.store.GetProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	dailyTrend, err := s.summaryRange(ctx, profile, start, end)
+	if err != nil {
+		return nil, err
+	}
+
+	intakeDays, err := s.store.ListIntakeDays(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	exercises, err := s.store.ListExercises(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	weighIns, err := s.store.ListWeighIns(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+
+	return &domain.MonthlyReport{
+		StartDate:  start,
+		EndDate:    end,
+		Months:     buildMonthlyReportMonths(start, months, end, dailyTrend, intakeDays, exercises, weighIns),
+		DailyTrend: dailyTrend,
+	}, nil
+}
+
 func (s *HealthService) summaryRange(ctx context.Context, profile *domain.Profile, start, end time.Time) ([]domain.DailySummary, error) {
 	start = domain.NormalizeDate(start)
 	end = domain.NormalizeDate(end)
@@ -403,6 +456,108 @@ func weightPointer(weights map[string]float64, key string) *float64 {
 	if !ok {
 		return nil
 	}
+	copied := value
+	return &copied
+}
+
+func buildMonthlyReportMonths(
+	start time.Time,
+	months int,
+	end time.Time,
+	dailyTrend []domain.DailySummary,
+	intakeDays []domain.IntakeDay,
+	exercises []domain.ExerciseEntry,
+	weighIns []domain.WeighIn,
+) []domain.MonthlyReportMonth {
+	buckets := make([]domain.MonthlyReportMonth, 0, months)
+	loggedDays := make([]map[string]struct{}, 0, months)
+
+	for index := 0; index < months; index++ {
+		monthStart := start.AddDate(0, index, 0)
+		monthEnd := domain.EndOfMonth(monthStart)
+		if monthEnd.After(end) {
+			monthEnd = end
+		}
+
+		buckets = append(buckets, domain.MonthlyReportMonth{
+			Label:     domain.FormatMonth(monthStart),
+			StartDate: monthStart,
+			EndDate:   monthEnd,
+		})
+		loggedDays = append(loggedDays, make(map[string]struct{}))
+	}
+
+	for _, intake := range intakeDays {
+		if index := monthIndexFromStart(start, intake.Date); index >= 0 && index < len(loggedDays) {
+			loggedDays[index][domain.FormatDate(intake.Date)] = struct{}{}
+		}
+	}
+
+	for _, exercise := range exercises {
+		if index := monthIndexFromStart(start, exercise.Date); index >= 0 && index < len(loggedDays) {
+			loggedDays[index][domain.FormatDate(exercise.Date)] = struct{}{}
+		}
+	}
+
+	for _, summary := range dailyTrend {
+		index := monthIndexFromStart(start, summary.Date)
+		if index < 0 || index >= len(buckets) {
+			continue
+		}
+
+		bucket := &buckets[index]
+		bucket.TotalIntakeCalories += summary.IntakeCalories
+		bucket.TotalExerciseCalories += summary.ExerciseCalories
+		bucket.TotalBurnCalories += summary.TotalBurnCalories
+		bucket.NetCalories -= summary.DeficitCalories
+		if summary.ActualWeightKg != nil {
+			bucket.WeighInCount++
+			if bucket.StartWeightKg == nil {
+				bucket.StartWeightKg = copyFloatPointer(*summary.ActualWeightKg)
+			}
+			bucket.EndWeightKg = copyFloatPointer(*summary.ActualWeightKg)
+		}
+	}
+
+	for _, weighIn := range weighIns {
+		index := monthIndexFromStart(start, weighIn.Date)
+		if index < 0 || index >= len(buckets) {
+			continue
+		}
+
+		bucket := &buckets[index]
+		if bucket.StartWeightKg == nil {
+			bucket.StartWeightKg = copyFloatPointer(weighIn.WeightKg)
+		}
+		bucket.EndWeightKg = copyFloatPointer(weighIn.WeightKg)
+	}
+
+	for index := range buckets {
+		bucket := &buckets[index]
+		bucket.DaysLogged = len(loggedDays[index])
+
+		daysInBucket := int(bucket.EndDate.Sub(bucket.StartDate).Hours()/24) + 1
+		if daysInBucket > 0 {
+			bucket.AverageDailyIntakeCalories = float64(bucket.TotalIntakeCalories) / float64(daysInBucket)
+			bucket.AverageDailyBurnCalories = float64(bucket.TotalBurnCalories) / float64(daysInBucket)
+			bucket.AverageDailyNetCalories = float64(bucket.NetCalories) / float64(daysInBucket)
+		}
+
+		if bucket.StartWeightKg != nil && bucket.EndWeightKg != nil {
+			bucket.WeightChangeKg = copyFloatPointer(*bucket.EndWeightKg - *bucket.StartWeightKg)
+		}
+	}
+
+	return buckets
+}
+
+func monthIndexFromStart(start, value time.Time) int {
+	start = domain.NormalizeMonthStart(start)
+	value = domain.NormalizeMonthStart(value)
+	return (value.Year()-start.Year())*12 + int(value.Month()-start.Month())
+}
+
+func copyFloatPointer(value float64) *float64 {
 	copied := value
 	return &copied
 }

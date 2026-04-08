@@ -71,6 +71,96 @@ const reportResponse = {
   days: [dashboardResponse.summary],
 };
 
+const monthlyReportResponse = {
+  startDate: "2026-02-01",
+  endDate: "2026-04-30",
+  months: [
+    {
+      label: "2026-02",
+      startDate: "2026-02-01",
+      endDate: "2026-02-28",
+      daysLogged: 12,
+      weighInCount: 3,
+      totalIntakeCalories: 54000,
+      totalExerciseCalories: 2800,
+      totalBurnCalories: 78200,
+      netCalories: -1400,
+      averageDailyIntakeCalories: 1928.6,
+      averageDailyBurnCalories: 2792.9,
+      averageDailyNetCalories: -50,
+      startWeightKg: 79.4,
+      endWeightKg: 78.7,
+      weightChangeKg: -0.7,
+    },
+    {
+      label: "2026-03",
+      startDate: "2026-03-01",
+      endDate: "2026-03-31",
+      daysLogged: 18,
+      weighInCount: 4,
+      totalIntakeCalories: 58200,
+      totalExerciseCalories: 3200,
+      totalBurnCalories: 82600,
+      netCalories: -900,
+      averageDailyIntakeCalories: 1877.4,
+      averageDailyBurnCalories: 2664.5,
+      averageDailyNetCalories: -29,
+      startWeightKg: 78.6,
+      endWeightKg: 78.0,
+      weightChangeKg: -0.6,
+    },
+    {
+      label: "2026-04",
+      startDate: "2026-04-01",
+      endDate: "2026-04-30",
+      daysLogged: 6,
+      weighInCount: 2,
+      totalIntakeCalories: 12300,
+      totalExerciseCalories: 940,
+      totalBurnCalories: 16500,
+      netCalories: -400,
+      averageDailyIntakeCalories: 410,
+      averageDailyBurnCalories: 550,
+      averageDailyNetCalories: -13.3,
+      startWeightKg: 77.9,
+      endWeightKg: 77.6,
+      weightChangeKg: -0.3,
+    },
+  ],
+  dailyTrend: [
+    {
+      date: "2026-04-01",
+      intakeCalories: 1800,
+      exerciseCalories: 250,
+      maintenanceCalories: 2700,
+      totalBurnCalories: 2950,
+      deficitCalories: 1150,
+      expectedWeightKg: 77.8,
+      actualWeightKg: 77.9,
+    },
+    {
+      date: "2026-04-02",
+      intakeCalories: 1900,
+      exerciseCalories: 0,
+      maintenanceCalories: 2700,
+      totalBurnCalories: 2700,
+      deficitCalories: 800,
+      expectedWeightKg: 77.7,
+      actualWeightKg: null,
+    },
+    {
+      date: "2026-04-03",
+      intakeCalories: 2100,
+      exerciseCalories: 120,
+      maintenanceCalories: 2700,
+      totalBurnCalories: 2820,
+      deficitCalories: 720,
+      expectedWeightKg: 77.6,
+      actualWeightKg: 77.6,
+    },
+  ],
+};
+
 const exerciseResponse = {
   id: 7,
   date: "2026-04-06",
@@ -93,6 +183,9 @@ describe("App", () => {
       if (url.includes("/api/reports/weekly")) {
         return Promise.resolve(new Response(JSON.stringify(reportResponse), { status: 200 }));
       }
+      if (url.includes("/api/reports/monthly")) {
+        return Promise.resolve(new Response(JSON.stringify(monthlyReportResponse), { status: 200 }));
+      }
       return Promise.reject(new Error(`Unhandled request ${url}`));
     }) as typeof fetch;
   });
@@ -105,6 +198,15 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: "Export CSV" })).toBeInTheDocument();
     expect(await screen.findByDisplayValue("78")).toBeInTheDocument();
     expect((await screen.findAllByText("77.4 kg")).length).toBeGreaterThan(0);
+  });
+
+  it("renders the monthly trends section from the API", async () => {
+    render(<App />);
+
+    expect(await screen.findByText("Long-range energy balance")).toBeInTheDocument();
+    expect(await screen.findByRole("img", { name: "Monthly energy and weight trends" })).toBeInTheDocument();
+    expect(await screen.findByText("Intake vs previous")).toBeInTheDocument();
+    expect(await screen.findByText("2026-04-01 to 2026-04-30")).toBeInTheDocument();
   });
 
   it("renders a responsive trend chart without a forced horizontal scroll width", async () => {
@@ -168,6 +270,9 @@ describe("App", () => {
       if (url.includes("/api/reports/weekly")) {
         return Promise.resolve(new Response(JSON.stringify(reportResponse), { status: 200 }));
       }
+      if (url.includes("/api/reports/monthly")) {
+        return Promise.resolve(new Response(JSON.stringify(monthlyReportResponse), { status: 200 }));
+      }
       if (url.endsWith("/api/exercises/7") && init?.method === "DELETE") {
         currentDashboard = {
           ...currentDashboard,
@@ -196,5 +301,22 @@ describe("App", () => {
       expect.stringContaining("/api/exercises/7"),
       expect.objectContaining({ method: "DELETE" }),
     );
+  });
+
+  it("requests a six-month monthly report when the range toggle changes", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await screen.findByText("Long-range energy balance");
+    await user.click(screen.getByRole("button", { name: "Last 6 months" }));
+
+    await waitFor(() => {
+      const fetchMock = globalThis.fetch as unknown as { mock: { calls: Array<[RequestInfo | URL, RequestInit | undefined]> } };
+      const monthlyUrls = fetchMock.mock.calls
+        .map(([url]) => String(url))
+        .filter((url) => url.includes("/api/reports/monthly"));
+
+      expect(monthlyUrls.some((url) => url.includes("months=6"))).toBe(true);
+    });
   });
 });

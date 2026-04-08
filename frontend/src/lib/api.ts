@@ -64,14 +64,57 @@ export type WeeklyReport = {
   days: DailySummary[];
 };
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? "http://localhost:7001";
+export type MonthlyReportMonth = {
+  label: string;
+  startDate: string;
+  endDate: string;
+  daysLogged: number;
+  weighInCount: number;
+  totalIntakeCalories: number;
+  totalExerciseCalories: number;
+  totalBurnCalories: number;
+  netCalories: number;
+  averageDailyIntakeCalories: number;
+  averageDailyBurnCalories: number;
+  averageDailyNetCalories: number;
+  startWeightKg: number | null;
+  endWeightKg: number | null;
+  weightChangeKg: number | null;
+};
+
+export type MonthlyReport = {
+  startDate: string;
+  endDate: string;
+  months: MonthlyReportMonth[];
+  dailyTrend: DailySummary[];
+};
+
+function normalizeApiBase(value: string | undefined) {
+  const trimmed = value?.trim();
+  if (!trimmed) {
+    return "";
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    return trimmed.replace(/\/+$/, "");
+  }
+
+  if (trimmed.startsWith("/")) {
+    return trimmed.replace(/\/+$/, "");
+  }
+
+  return `http://${trimmed.replace(/\/+$/, "")}`;
+}
+
+const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL as string | undefined);
 
 type RequestOptions = RequestInit & {
   allowNoContent?: boolean;
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T | null> {
-  const response = await fetch(`${API_BASE}${path}`, {
+  const url = API_BASE ? (API_BASE.startsWith("/") ? `${API_BASE}${path}` : new URL(path, `${API_BASE}/`).toString()) : path;
+  const response = await fetch(url, {
     headers: {
       "Content-Type": "application/json",
       ...(options.headers ?? {}),
@@ -97,6 +140,9 @@ export const api = {
   },
   getWeeklyReport(start: string) {
     return request<WeeklyReport>(`/api/reports/weekly?start=${start}`) as Promise<WeeklyReport>;
+  },
+  getMonthlyReport(start: string, months: number) {
+    return request<MonthlyReport>(`/api/reports/monthly?start=${start}&months=${months}`) as Promise<MonthlyReport>;
   },
   saveProfile(payload: Omit<Profile, "updatedAt">) {
     return request<Profile>("/api/profile", {

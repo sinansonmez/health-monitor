@@ -280,6 +280,146 @@ func TestDeleteExerciseRejectsInvalidID(t *testing.T) {
 	}
 }
 
+func TestMonthlyReportAggregatesBucketsAcrossRecentMonths(t *testing.T) {
+	today := domain.NormalizeDate(time.Now())
+	currentMonthStart := domain.NormalizeMonthStart(today)
+	previousMonthStart := currentMonthStart.AddDate(0, -1, 0)
+	twoMonthsAgoStart := currentMonthStart.AddDate(0, -2, 0)
+
+	service := NewHealthService(stubStore{
+		intakeDays: []domain.IntakeDay{
+			{Date: twoMonthsAgoStart.AddDate(0, 0, 1), BreakfastCalories: 400, LunchCalories: 600},
+			{Date: previousMonthStart.AddDate(0, 0, 5), BreakfastCalories: 500},
+			{Date: currentMonthStart, BreakfastCalories: 300},
+		},
+		exercises: []domain.ExerciseEntry{
+			{Date: twoMonthsAgoStart.AddDate(0, 0, 1), CaloriesBurned: 200},
+			{Date: previousMonthStart.AddDate(0, 0, 5), CaloriesBurned: 150},
+			{Date: currentMonthStart, CaloriesBurned: 100},
+		},
+		weighIns: []domain.WeighIn{
+			{Date: twoMonthsAgoStart.AddDate(0, 0, 2), WeightKg: 81.2},
+			{Date: previousMonthStart.AddDate(0, 0, 1), WeightKg: 80.8},
+			{Date: previousMonthStart.AddDate(0, 0, 20), WeightKg: 80.1},
+			{Date: currentMonthStart, WeightKg: 79.9},
+		},
+	})
+
+	report, err := service.MonthlyReport(context.Background(), today, 3)
+	if err != nil {
+		t.Fatalf("MonthlyReport() error = %v", err)
+	}
+
+	if got, want := report.StartDate, twoMonthsAgoStart; !got.Equal(want) {
+		t.Fatalf("report.StartDate = %v, want %v", got, want)
+	}
+	if got, want := report.EndDate, today; !got.Equal(want) {
+		t.Fatalf("report.EndDate = %v, want %v", got, want)
+	}
+	if got, want := len(report.Months), 3; got != want {
+		t.Fatalf("len(report.Months) = %d, want %d", got, want)
+	}
+	if got, want := len(report.DailyTrend), int(today.Sub(twoMonthsAgoStart).Hours()/24)+1; got != want {
+		t.Fatalf("len(report.DailyTrend) = %d, want %d", got, want)
+	}
+
+	firstMonth := report.Months[0]
+	if got, want := firstMonth.Label, domain.FormatMonth(twoMonthsAgoStart); got != want {
+		t.Fatalf("firstMonth.Label = %q, want %q", got, want)
+	}
+	if got, want := firstMonth.DaysLogged, 1; got != want {
+		t.Fatalf("firstMonth.DaysLogged = %d, want %d", got, want)
+	}
+	if got, want := firstMonth.TotalIntakeCalories, 1000; got != want {
+		t.Fatalf("firstMonth.TotalIntakeCalories = %d, want %d", got, want)
+	}
+	if got, want := firstMonth.TotalExerciseCalories, 200; got != want {
+		t.Fatalf("firstMonth.TotalExerciseCalories = %d, want %d", got, want)
+	}
+	if got, want := firstMonth.TotalBurnCalories, 200; got != want {
+		t.Fatalf("firstMonth.TotalBurnCalories = %d, want %d", got, want)
+	}
+	if got, want := firstMonth.NetCalories, 800; got != want {
+		t.Fatalf("firstMonth.NetCalories = %d, want %d", got, want)
+	}
+	if got, want := firstMonth.WeighInCount, 1; got != want {
+		t.Fatalf("firstMonth.WeighInCount = %d, want %d", got, want)
+	}
+	if firstMonth.StartWeightKg == nil || *firstMonth.StartWeightKg != 81.2 {
+		t.Fatalf("firstMonth.StartWeightKg = %v, want 81.2", firstMonth.StartWeightKg)
+	}
+	if firstMonth.EndWeightKg == nil || *firstMonth.EndWeightKg != 81.2 {
+		t.Fatalf("firstMonth.EndWeightKg = %v, want 81.2", firstMonth.EndWeightKg)
+	}
+	if firstMonth.WeightChangeKg == nil || *firstMonth.WeightChangeKg != 0 {
+		t.Fatalf("firstMonth.WeightChangeKg = %v, want 0", firstMonth.WeightChangeKg)
+	}
+
+	secondMonth := report.Months[1]
+	if got, want := secondMonth.DaysLogged, 1; got != want {
+		t.Fatalf("secondMonth.DaysLogged = %d, want %d", got, want)
+	}
+	if got, want := secondMonth.WeighInCount, 2; got != want {
+		t.Fatalf("secondMonth.WeighInCount = %d, want %d", got, want)
+	}
+	if secondMonth.StartWeightKg == nil || *secondMonth.StartWeightKg != 80.8 {
+		t.Fatalf("secondMonth.StartWeightKg = %v, want 80.8", secondMonth.StartWeightKg)
+	}
+	if secondMonth.EndWeightKg == nil || *secondMonth.EndWeightKg != 80.1 {
+		t.Fatalf("secondMonth.EndWeightKg = %v, want 80.1", secondMonth.EndWeightKg)
+	}
+	if secondMonth.WeightChangeKg == nil || mathAbs(*secondMonth.WeightChangeKg-(-0.7)) > 0.001 {
+		t.Fatalf("secondMonth.WeightChangeKg = %v, want -0.7", secondMonth.WeightChangeKg)
+	}
+
+	currentMonth := report.Months[2]
+	if got, want := currentMonth.EndDate, today; !got.Equal(want) {
+		t.Fatalf("currentMonth.EndDate = %v, want %v", got, want)
+	}
+	if got, want := currentMonth.TotalIntakeCalories, 300; got != want {
+		t.Fatalf("currentMonth.TotalIntakeCalories = %d, want %d", got, want)
+	}
+	if got, want := currentMonth.TotalExerciseCalories, 100; got != want {
+		t.Fatalf("currentMonth.TotalExerciseCalories = %d, want %d", got, want)
+	}
+	if got, want := currentMonth.NetCalories, 200; got != want {
+		t.Fatalf("currentMonth.NetCalories = %d, want %d", got, want)
+	}
+	if currentMonth.AverageDailyNetCalories != float64(currentMonth.NetCalories)/float64(int(today.Sub(currentMonthStart).Hours()/24)+1) {
+		t.Fatalf("currentMonth.AverageDailyNetCalories = %f, want bucket average", currentMonth.AverageDailyNetCalories)
+	}
+}
+
+func TestMonthlyReportLeavesEmptyMonthWeightsNil(t *testing.T) {
+	service := NewHealthService(stubStore{})
+
+	report, err := service.MonthlyReport(context.Background(), date(2026, time.April, 18), 3)
+	if err != nil {
+		t.Fatalf("MonthlyReport() error = %v", err)
+	}
+
+	for _, month := range report.Months {
+		if month.TotalIntakeCalories != 0 || month.TotalExerciseCalories != 0 || month.TotalBurnCalories != 0 || month.NetCalories != 0 {
+			t.Fatalf("month %+v should be empty", month)
+		}
+		if month.StartWeightKg != nil || month.EndWeightKg != nil || month.WeightChangeKg != nil {
+			t.Fatalf("month weights should be nil for empty data: %+v", month)
+		}
+	}
+}
+
+func TestMonthlyReportRejectsUnsupportedMonthCount(t *testing.T) {
+	service := NewHealthService(stubStore{})
+
+	_, err := service.MonthlyReport(context.Background(), date(2026, time.April, 18), 2)
+	if err == nil {
+		t.Fatal("MonthlyReport() error = nil, want validation error")
+	}
+	if !IsValidationError(err) {
+		t.Fatalf("MonthlyReport() error = %v, want validation error", err)
+	}
+}
+
 type stubStore struct {
 	profile          *domain.Profile
 	intakeDays       []domain.IntakeDay

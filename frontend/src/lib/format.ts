@@ -58,3 +58,17 @@ export function shortDate(value: string) {
     day: "numeric",
   });
 }
+
+export function formatMonthYear(value: string) {
+  return fromInputValue(value).toLocaleDateString(undefined, {
+    month: "short",
+    year: "numeric",
+  });
+}
+
+export function formatLongMonthYear(value: string) {
+  return fromInputValue(value).toLocaleDateString(undefined, {
+    month: "long",
+    year: "numeric",
+  });
+}

@@ -4,6 +4,7 @@ import "time"
 
 const (
 	DateLayout         = "2006-01-02"
+	MonthLayout        = "2006-01"
 	KcalPerKilogram    = 7700.0
 	DefaultTrendWindow = 14
 )
@@ -108,6 +109,31 @@ type WeeklyReport struct {
 	Days      []DailySummary
 }
 
+type MonthlyReportMonth struct {
+	Label                      string
+	StartDate                  time.Time
+	EndDate                    time.Time
+	DaysLogged                 int
+	WeighInCount               int
+	TotalIntakeCalories        int
+	TotalExerciseCalories      int
+	TotalBurnCalories          int
+	NetCalories                int
+	AverageDailyIntakeCalories float64
+	AverageDailyBurnCalories   float64
+	AverageDailyNetCalories    float64
+	StartWeightKg              *float64
+	EndWeightKg                *float64
+	WeightChangeKg             *float64
+}
+
+type MonthlyReport struct {
+	StartDate  time.Time
+	EndDate    time.Time
+	Months     []MonthlyReportMonth
+	DailyTrend []DailySummary
+}
+
 func ParseDate(value string) (time.Time, error) {
 	parsed, err := time.Parse(DateLayout, value)
 	if err != nil {
@@ -120,6 +146,20 @@ func NormalizeDate(value time.Time) time.Time {
 	return time.Date(value.Year(), value.Month(), value.Day(), 0, 0, 0, 0, time.UTC)
 }
 
+func NormalizeMonthStart(value time.Time) time.Time {
+	value = NormalizeDate(value)
+	return time.Date(value.Year(), value.Month(), 1, 0, 0, 0, 0, time.UTC)
+}
+
+func EndOfMonth(value time.Time) time.Time {
+	start := NormalizeMonthStart(value)
+	return start.AddDate(0, 1, -1)
+}
+
 func FormatDate(value time.Time) string {
 	return NormalizeDate(value).Format(DateLayout)
+}
+
+func FormatMonth(value time.Time) string {
+	return NormalizeMonthStart(value).Format(MonthLayout)
 }
