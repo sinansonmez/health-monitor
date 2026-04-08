@@ -15,7 +15,7 @@ const PADDING = 36;
 const LABEL_OFFSET = 12;
 const MIN_CHART_WIDTH = 320;
 const MIN_LABEL_WIDTH = 420;
-const CURVE_SMOOTHING = 0.9;
+const CURVE_SMOOTHING = 1.3;
 
 type ChartCoordinate = {
   x: number;
