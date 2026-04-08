@@ -15,9 +15,54 @@ const PADDING = 36;
 const LABEL_OFFSET = 12;
 const MIN_CHART_WIDTH = 320;
 const MIN_LABEL_WIDTH = 420;
+const CURVE_SMOOTHING = 0.9;
+
+type ChartCoordinate = {
+  x: number;
+  y: number;
+};
 
 function roundWeightValue(value: number | null) {
   return value === null ? null : Number(value.toFixed(1));
+}
+
+function formatCoordinate(value: number) {
+  return value.toFixed(1);
+}
+
+function buildSmoothSegment(segment: ChartCoordinate[]) {
+  if (segment.length === 0) {
+    return "";
+  }
+
+  const [firstPoint] = segment;
+  if (!firstPoint) {
+    return "";
+  }
+
+  const commands = [`M ${formatCoordinate(firstPoint.x)} ${formatCoordinate(firstPoint.y)}`];
+
+  for (let index = 0; index < segment.length - 1; index += 1) {
+    const previous = segment[index - 1] ?? segment[index];
+    const current = segment[index];
+    const next = segment[index + 1];
+
+    if (!previous || !current || !next) {
+      continue;
+    }
+
+    const following = segment[index + 2] ?? next;
+    const controlPoint1X = current.x + (((next.x - previous.x) / 6) * CURVE_SMOOTHING);
+    const controlPoint1Y = current.y + (((next.y - previous.y) / 6) * CURVE_SMOOTHING);
+    const controlPoint2X = next.x - (((following.x - current.x) / 6) * CURVE_SMOOTHING);
+    const controlPoint2Y = next.y - (((following.y - current.y) / 6) * CURVE_SMOOTHING);
+
+    commands.push(
+      `C ${formatCoordinate(controlPoint1X)} ${formatCoordinate(controlPoint1Y)} ${formatCoordinate(controlPoint2X)} ${formatCoordinate(controlPoint2Y)} ${formatCoordinate(next.x)} ${formatCoordinate(next.y)}`,
+    );
+  }
+
+  return commands.join(" ");
 }
 
 export function LineChart({ points }: LineChartProps) {
@@ -77,16 +122,27 @@ export function LineChart({ points }: LineChartProps) {
   const clampLabelY = (position: number) => Math.min(HEIGHT - 28, Math.max(16, position));
 
   const buildPath = (selector: "expected" | "actual") => {
-    return roundedPoints
-      .map((point, index) => {
-        const value = point[selector];
-        if (value === null) {
-          return null;
+    const segments: ChartCoordinate[][] = [];
+    let currentSegment: ChartCoordinate[] = [];
+
+    roundedPoints.forEach((point, index) => {
+      const value = point[selector];
+      if (value === null) {
+        if (currentSegment.length > 0) {
+          segments.push(currentSegment);
+          currentSegment = [];
         }
-        return `${index === 0 || roundedPoints[index - 1][selector] === null ? "M" : "L"} ${x(index).toFixed(1)} ${y(value).toFixed(1)}`;
-      })
-      .filter(Boolean)
-      .join(" ");
+        return;
+      }
+
+      currentSegment.push({ x: x(index), y: y(value) });
+    });
+
+    if (currentSegment.length > 0) {
+      segments.push(currentSegment);
+    }
+
+    return segments.map((segment) => buildSmoothSegment(segment)).filter(Boolean).join(" ");
   };
 
   return (
@@ -106,8 +162,8 @@ export function LineChart({ points }: LineChartProps) {
           );
         })}
 
-        <path d={buildPath("expected")} fill="none" stroke="var(--accent)" strokeWidth="3" strokeLinecap="round" />
-        <path d={buildPath("actual")} fill="none" stroke="var(--teal)" strokeWidth="3" strokeLinecap="round" />
+        <path d={buildPath("expected")} fill="none" stroke="var(--accent)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
+        <path d={buildPath("actual")} fill="none" stroke="var(--teal)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round" />
 
         {roundedPoints.map((point, index) => (
           <g key={point.label}>

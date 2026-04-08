@@ -131,6 +131,22 @@ describe("App", () => {
     expect(circles[0]?.getAttribute("cy")).toBe(circles[1]?.getAttribute("cy"));
   });
 
+  it("renders smooth curve commands for multi-point trend lines", () => {
+    const { container } = render(
+      <LineChart
+        points={[
+          { label: "Apr 4", expected: 78.4, actual: 78.7 },
+          { label: "Apr 5", expected: 78.1, actual: 78.5 },
+          { label: "Apr 6", expected: 77.8, actual: 78.0 },
+        ]}
+      />,
+    );
+
+    const paths = container.querySelectorAll("path");
+    expect(paths[0]?.getAttribute("d")).toContain("C");
+    expect(paths[1]?.getAttribute("d")).toContain("C");
+  });
+
   it("deletes an exercise from the exercises section", async () => {
     const user = userEvent.setup();
     let currentDashboard = {

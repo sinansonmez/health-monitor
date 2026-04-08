@@ -6,6 +6,12 @@ The format is based on Keep a Changelog, with a simple unreleased-first structur
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-04-08
+
+### Changed
+
+- Expected and actual trend lines now render with smoother curves instead of straight segment joins
+
 ## [0.2.0] - 2026-04-07
 
 ### Added
