@@ -134,6 +134,13 @@ type MonthlyReport struct {
 	DailyTrend []DailySummary
 }
 
+type DataExport struct {
+	Profile    *Profile
+	IntakeDays []IntakeDay
+	Exercises  []ExerciseEntry
+	WeighIns   []WeighIn
+}
+
 func ParseDate(value string) (time.Time, error) {
 	parsed, err := time.Parse(DateLayout, value)
 	if err != nil {

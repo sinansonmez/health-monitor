@@ -56,6 +56,7 @@ type Store interface {
 	GetProfile(ctx context.Context) (*domain.Profile, error)
 	UpsertProfile(ctx context.Context, profile domain.Profile) (*domain.Profile, error)
 	CreateExercise(ctx context.Context, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error)
+	UpdateExercise(ctx context.Context, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error)
 	DeleteExercise(ctx context.Context, id int64) (bool, error)
 	ListExercises(ctx context.Context, start, end time.Time) ([]domain.ExerciseEntry, error)
 	GetIntakeDay(ctx context.Context, day time.Time) (*domain.IntakeDay, error)
@@ -115,6 +116,47 @@ func (s *HealthService) LogExercise(ctx context.Context, exercise domain.Exercis
 	exercise.Date = domain.NormalizeDate(exercise.Date)
 	exercise.CaloriesBurned = calories
 	return s.store.CreateExercise(ctx, exercise)
+}
+
+func (s *HealthService) UpdateExercise(ctx context.Context, id int64, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error) {
+	if id <= 0 {
+		return nil, NewValidationError("exercise id must be positive")
+	}
+
+	profile, err := s.store.GetProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if profile == nil {
+		return nil, NewValidationError("set up your profile before logging exercise")
+	}
+
+	exercise, err = prepareExerciseForLogging(*profile, exercise)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateExercise(exercise); err != nil {
+		return nil, err
+	}
+
+	calories, err := EstimateExerciseCalories(exercise.ActivityType, profile.CurrentWeightKg, exercise.DurationMinutes, exercise.DistanceKm)
+	if err != nil {
+		return nil, err
+	}
+
+	exercise.ID = id
+	exercise.Date = domain.NormalizeDate(exercise.Date)
+	exercise.CaloriesBurned = calories
+
+	updated, err := s.store.UpdateExercise(ctx, exercise)
+	if err != nil {
+		return nil, err
+	}
+	if updated == nil {
+		return nil, NewNotFoundError("exercise not found")
+	}
+
+	return updated, nil
 }
 
 func (s *HealthService) DeleteExercise(ctx context.Context, id int64) error {
@@ -313,6 +355,38 @@ func (s *HealthService) MonthlyReport(ctx context.Context, focusDate time.Time, 
 		Months:     buildMonthlyReportMonths(start, months, end, dailyTrend, intakeDays, exercises, weighIns),
 		DailyTrend: dailyTrend,
 	}, nil
+}
+
+func (s *HealthService) ExportData(ctx context.Context) (*domain.DataExport, error) {
+	start, end := fullExportDateRange()
+
+	profile, err := s.store.GetProfile(ctx)
+	if err != nil {
+		return nil, err
+	}
+	intakeDays, err := s.store.ListIntakeDays(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	exercises, err := s.store.ListExercises(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+	weighIns, err := s.store.ListWeighIns(ctx, start, end)
+	if err != nil {
+		return nil, err
+	}
+
+	return &domain.DataExport{
+		Profile:    profile,
+		IntakeDays: intakeDays,
+		Exercises:  exercises,
+		WeighIns:   weighIns,
+	}, nil
+}
+
+func fullExportDateRange() (time.Time, time.Time) {
+	return time.Date(1, time.January, 1, 0, 0, 0, 0, time.UTC), time.Date(9999, time.December, 31, 0, 0, 0, 0, time.UTC)
 }
 
 func (s *HealthService) summaryRange(ctx context.Context, profile *domain.Profile, start, end time.Time) ([]domain.DailySummary, error) {

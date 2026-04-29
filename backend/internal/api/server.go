@@ -1,13 +1,16 @@
 package api
 
 import (
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"time"
 
@@ -33,12 +36,14 @@ func NewHandler(cfg config.Config, svc *service.HealthService) http.Handler {
 	mux.HandleFunc("PUT /api/profile", handler.handlePutProfile)
 	mux.HandleFunc("GET /api/exercises", handler.handleListExercises)
 	mux.HandleFunc("POST /api/exercises", handler.handleCreateExercise)
+	mux.HandleFunc("PUT /api/exercises/{id}", handler.handleUpdateExercise)
 	mux.HandleFunc("DELETE /api/exercises/{id}", handler.handleDeleteExercise)
 	mux.HandleFunc("GET /api/intake-days", handler.handleGetIntakeDay)
 	mux.HandleFunc("POST /api/intake-days", handler.handleUpsertIntakeDay)
 	mux.HandleFunc("GET /api/weigh-ins", handler.handleListWeighIns)
 	mux.HandleFunc("POST /api/weigh-ins", handler.handleUpsertWeighIn)
 	mux.HandleFunc("GET /api/dashboard", handler.handleDashboard)
+	mux.HandleFunc("GET /api/export.csv", handler.handleExportCSV)
 	mux.HandleFunc("GET /api/reports/weekly", handler.handleWeeklyReport)
 	mux.HandleFunc("GET /api/reports/monthly", handler.handleMonthlyReport)
 	mux.Handle("/", handler.staticHandler())
@@ -132,6 +137,41 @@ func (h *Handler) handleCreateExercise(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, toExerciseResponse(*saved))
+}
+
+func (h *Handler) handleUpdateExercise(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeBadRequest(w, errors.New("exercise id must be a number"))
+		return
+	}
+
+	var request exerciseRequest
+	if err := decodeJSON(r, &request); err != nil {
+		writeBadRequest(w, err)
+		return
+	}
+
+	day, err := domain.ParseDate(request.Date)
+	if err != nil {
+		writeBadRequest(w, fmt.Errorf("invalid date: %w", err))
+		return
+	}
+
+	saved, err := h.service.UpdateExercise(r.Context(), id, domain.ExerciseEntry{
+		Date:            day,
+		ActivityType:    domain.ExerciseType(request.ActivityType),
+		DurationMinutes: request.DurationMinutes,
+		DistanceKm:      request.DistanceKm,
+		StepCount:       request.StepCount,
+		Notes:           request.Notes,
+	})
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	writeJSON(w, http.StatusOK, toExerciseResponse(*saved))
 }
 
 func (h *Handler) handleDeleteExercise(w http.ResponseWriter, r *http.Request) {
@@ -299,6 +339,26 @@ func (h *Handler) handleMonthlyReport(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, toMonthlyReportResponse(*report))
+}
+
+func (h *Handler) handleExportCSV(w http.ResponseWriter, r *http.Request) {
+	export, err := h.service.ExportData(r.Context())
+	if err != nil {
+		writeDomainError(w, err)
+		return
+	}
+
+	filename := fmt.Sprintf("health-monitor-export-%s.csv", domain.FormatDate(time.Now()))
+	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write([]byte{0xEF, 0xBB, 0xBF}); err != nil {
+		log.Printf("write csv bom: %v", err)
+		return
+	}
+	if err := writeDataExportCSV(w, *export); err != nil {
+		log.Printf("write data export csv: %v", err)
+	}
 }
 
 func (h *Handler) staticHandler() http.Handler {
@@ -597,6 +657,232 @@ func toMonthlyReportResponse(report domain.MonthlyReport) monthlyReportResponse 
 		Months:     months,
 		DailyTrend: dailyTrend,
 	}
+}
+
+type dataExportCSVRow struct {
+	date       string
+	recordType string
+	id         string
+	values     []string
+}
+
+func writeDataExportCSV(output io.Writer, export domain.DataExport) error {
+	writer := csv.NewWriter(output)
+	header := []string{
+		"record_type",
+		"date",
+		"id",
+		"age",
+		"sex",
+		"height_cm",
+		"current_weight_kg",
+		"baseline_activity",
+		"breakfast_calories",
+		"lunch_calories",
+		"dinner_calories",
+		"snacks_calories",
+		"total_calories",
+		"activity_type",
+		"duration_minutes",
+		"distance_km",
+		"step_count",
+		"calories_burned",
+		"weight_kg",
+		"notes",
+		"created_at",
+		"updated_at",
+	}
+	if err := writer.Write(header); err != nil {
+		return err
+	}
+
+	if export.Profile != nil {
+		if err := writer.Write(profileExportCSVRow(*export.Profile)); err != nil {
+			return err
+		}
+	}
+
+	rows := make([]dataExportCSVRow, 0, len(export.IntakeDays)+len(export.Exercises)+len(export.WeighIns))
+	for _, intake := range export.IntakeDays {
+		date := domain.FormatDate(intake.Date)
+		rows = append(rows, dataExportCSVRow{
+			date:       date,
+			recordType: "intake",
+			values:     intakeExportCSVRow(intake, date),
+		})
+	}
+	for _, exercise := range export.Exercises {
+		date := domain.FormatDate(exercise.Date)
+		id := strconv.FormatInt(exercise.ID, 10)
+		rows = append(rows, dataExportCSVRow{
+			date:       date,
+			recordType: "exercise",
+			id:         id,
+			values:     exerciseExportCSVRow(exercise, date, id),
+		})
+	}
+	for _, weighIn := range export.WeighIns {
+		date := domain.FormatDate(weighIn.Date)
+		id := strconv.FormatInt(weighIn.ID, 10)
+		rows = append(rows, dataExportCSVRow{
+			date:       date,
+			recordType: "weigh_in",
+			id:         id,
+			values:     weighInExportCSVRow(weighIn, date, id),
+		})
+	}
+
+	sort.Slice(rows, func(i, j int) bool {
+		if rows[i].date != rows[j].date {
+			return rows[i].date < rows[j].date
+		}
+		if rows[i].recordType != rows[j].recordType {
+			return rows[i].recordType < rows[j].recordType
+		}
+		return rows[i].id < rows[j].id
+	})
+
+	for _, row := range rows {
+		if err := writer.Write(row.values); err != nil {
+			return err
+		}
+	}
+
+	writer.Flush()
+	return writer.Error()
+}
+
+func profileExportCSVRow(profile domain.Profile) []string {
+	return []string{
+		"profile",
+		"",
+		strconv.FormatInt(profile.ID, 10),
+		strconv.Itoa(profile.Age),
+		string(profile.Sex),
+		strconv.Itoa(profile.HeightCm),
+		formatCSVFloat(profile.CurrentWeightKg),
+		string(profile.BaselineActivity),
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		formatCSVTime(profile.CreatedAt),
+		formatCSVTime(profile.UpdatedAt),
+	}
+}
+
+func intakeExportCSVRow(intake domain.IntakeDay, date string) []string {
+	return []string{
+		"intake",
+		date,
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		strconv.Itoa(intake.BreakfastCalories),
+		strconv.Itoa(intake.LunchCalories),
+		strconv.Itoa(intake.DinnerCalories),
+		strconv.Itoa(intake.SnacksCalories),
+		strconv.Itoa(intake.TotalCalories()),
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		intake.Notes,
+		formatCSVTime(intake.CreatedAt),
+		formatCSVTime(intake.UpdatedAt),
+	}
+}
+
+func exerciseExportCSVRow(exercise domain.ExerciseEntry, date, id string) []string {
+	return []string{
+		"exercise",
+		date,
+		id,
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		string(exercise.ActivityType),
+		strconv.Itoa(exercise.DurationMinutes),
+		formatCSVFloatPointer(exercise.DistanceKm),
+		formatCSVIntPointer(exercise.StepCount),
+		strconv.Itoa(exercise.CaloriesBurned),
+		"",
+		exercise.Notes,
+		formatCSVTime(exercise.CreatedAt),
+		"",
+	}
+}
+
+func weighInExportCSVRow(weighIn domain.WeighIn, date, id string) []string {
+	return []string{
+		"weigh_in",
+		date,
+		id,
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		"",
+		formatCSVFloat(weighIn.WeightKg),
+		weighIn.Notes,
+		formatCSVTime(weighIn.CreatedAt),
+		"",
+	}
+}
+
+func formatCSVFloatPointer(value *float64) string {
+	if value == nil {
+		return ""
+	}
+	return formatCSVFloat(*value)
+}
+
+func formatCSVIntPointer(value *int) string {
+	if value == nil {
+		return ""
+	}
+	return strconv.Itoa(*value)
+}
+
+func formatCSVFloat(value float64) string {
+	return strconv.FormatFloat(value, 'f', -1, 64)
+}
+
+func formatCSVTime(value time.Time) string {
+	if value.IsZero() {
+		return ""
+	}
+	return value.Format(time.RFC3339)
 }
 
 func queryDateParam(r *http.Request, key string, fallback time.Time) (time.Time, error) {

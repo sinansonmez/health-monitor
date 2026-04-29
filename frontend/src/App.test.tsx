@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { LineChart } from "./components/LineChart";
+import { shiftDate, todayString } from "./lib/format";
 
 const dashboardResponse = {
   date: "2026-04-06",
@@ -174,7 +175,30 @@ const exerciseResponse = {
 };
 
 describe("App", () => {
+  const selectedDate = todayString();
+  const yesterday = shiftDate(selectedDate, -1);
+  const selectedDayWeighIn = {
+    id: 1,
+    date: selectedDate,
+    weightKg: 77.8,
+    notes: "",
+    createdAt: "2026-04-18T06:30:00Z",
+  };
+
   beforeEach(() => {
+    Object.defineProperty(URL, "createObjectURL", {
+      value: vi.fn(() => "blob:health-export"),
+      configurable: true,
+    });
+    Object.defineProperty(URL, "revokeObjectURL", {
+      value: vi.fn(),
+      configurable: true,
+    });
+    Object.defineProperty(HTMLAnchorElement.prototype, "click", {
+      value: vi.fn(),
+      configurable: true,
+    });
+
     globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url.includes("/api/dashboard")) {
@@ -183,8 +207,15 @@ describe("App", () => {
       if (url.includes("/api/reports/weekly")) {
         return Promise.resolve(new Response(JSON.stringify(reportResponse), { status: 200 }));
       }
+      if (url.includes("/api/weigh-ins")) {
+        const payload = url.includes(selectedDate) ? [selectedDayWeighIn] : [];
+        return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
+      }
       if (url.includes("/api/reports/monthly")) {
         return Promise.resolve(new Response(JSON.stringify(monthlyReportResponse), { status: 200 }));
+      }
+      if (url.includes("/api/export.csv")) {
+        return Promise.resolve(new Response("record_type,date\nintake,2026-04-06\n", { status: 200, headers: { "Content-Type": "text/csv" } }));
       }
       return Promise.reject(new Error(`Unhandled request ${url}`));
     }) as typeof fetch;
@@ -198,6 +229,19 @@ describe("App", () => {
     expect(await screen.findByRole("button", { name: "Export CSV" })).toBeInTheDocument();
     expect(await screen.findByDisplayValue("78")).toBeInTheDocument();
     expect((await screen.findAllByText("77.4 kg")).length).toBeGreaterThan(0);
+  });
+
+  it("downloads the all-data CSV export", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("button", { name: "Export all CSV" }));
+
+    await waitFor(() => {
+      const fetchMock = globalThis.fetch as unknown as { mock: { calls: Array<[RequestInfo | URL, RequestInit | undefined]> } };
+      expect(fetchMock.mock.calls.some(([url]) => String(url).includes("/api/export.csv"))).toBe(true);
+      expect(URL.createObjectURL).toHaveBeenCalled();
+    });
   });
 
   it("renders the monthly trends section from the API", async () => {
@@ -216,6 +260,29 @@ describe("App", () => {
     expect(chart).toHaveClass("w-full");
     expect(chart).not.toHaveClass("min-w-[620px]");
     expect(chart.parentElement).not.toHaveClass("overflow-x-auto");
+  });
+
+  it("enables edit mode for intake and weigh-in cards", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByRole("button", { name: "Edit intake" })).toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: "Edit weigh-in" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Edit intake" }));
+    expect(screen.getByRole("button", { name: "Save changes" })).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: "Cancel" }).length).toBeGreaterThan(0);
+
+    await user.click(screen.getByRole("button", { name: "Edit weigh-in" }));
+    expect(screen.getAllByRole("button", { name: "Save changes" }).length).toBeGreaterThan(0);
+  });
+
+  it("moves to a historical date with the day navigation controls", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByText("Yesterday"));
+    expect((await screen.findAllByDisplayValue(yesterday)).length).toBeGreaterThan(0);
   });
 
   it("plots identical one-decimal values at the same height", () => {
@@ -272,6 +339,10 @@ describe("App", () => {
       }
       if (url.includes("/api/reports/monthly")) {
         return Promise.resolve(new Response(JSON.stringify(monthlyReportResponse), { status: 200 }));
+      }
+      if (url.includes("/api/weigh-ins")) {
+        const payload = url.includes(selectedDate) ? [selectedDayWeighIn] : [];
+        return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
       }
       if (url.endsWith("/api/exercises/7") && init?.method === "DELETE") {
         currentDashboard = {

@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Card } from "./components/Card";
 import { LineChart } from "./components/LineChart";
 import { MonthlyTrendChart } from "./components/MonthlyTrendChart";
-import { api, type Dashboard, type Exercise, type MonthlyReport, type MonthlyReportMonth, type Profile, type WeeklyReport } from "./lib/api";
+import { api, type Dashboard, type Exercise, type MonthlyReport, type MonthlyReportMonth, type Profile, type WeeklyReport, type WeighIn } from "./lib/api";
 import { formatCalories, formatCalorieStatus, formatLongMonthYear, formatMonthYear, formatWeight, shiftDate, shortDate, todayString } from "./lib/format";
 
 type ProfileForm = {
@@ -14,6 +14,7 @@ type ProfileForm = {
 };
 
 type IntakeForm = {
+  date: string;
   breakfastCalories: string;
   lunchCalories: string;
   dinnerCalories: string;
@@ -56,6 +57,7 @@ const activityTypeOptions: Array<{ value: ExerciseForm["activityType"]; label: s
 ];
 
 const emptyIntakeForm: IntakeForm = {
+  date: todayString(),
   breakfastCalories: "0",
   lunchCalories: "0",
   dinnerCalories: "0",
@@ -111,15 +113,19 @@ function buildWeeklyReportCsv(report: WeeklyReport) {
 function downloadWeeklyReportCsv(report: WeeklyReport) {
   const endDate = shiftDate(report.startDate, 6);
   const blob = new Blob(["\uFEFF", buildWeeklyReportCsv(report)], { type: "text/csv;charset=utf-8" });
+  downloadBlob(blob, `weekly-report-${report.startDate}-to-${endDate}.csv`);
+}
+
+function downloadBlob(blob: Blob, filename: string) {
   const objectUrl = URL.createObjectURL(blob);
   const link = document.createElement("a");
 
   link.href = objectUrl;
-  link.download = `weekly-report-${report.startDate}-to-${endDate}.csv`;
+  link.download = filename;
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(objectUrl);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
 function formatSignedCalories(value: number | null | undefined) {
@@ -171,8 +177,12 @@ function App() {
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [report, setReport] = useState<WeeklyReport | null>(null);
   const [monthlyReport, setMonthlyReport] = useState<MonthlyReport | null>(null);
+  const [selectedWeighIn, setSelectedWeighIn] = useState<WeighIn | null>(null);
   const [busy, setBusy] = useState(true);
   const [submitting, setSubmitting] = useState<string | null>(null);
+  const [editingIntake, setEditingIntake] = useState(false);
+  const [editingExerciseId, setEditingExerciseId] = useState<number | null>(null);
+  const [editingWeighIn, setEditingWeighIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [profileForm, setProfileForm] = useState<ProfileForm>({
@@ -182,7 +192,10 @@ function App() {
     currentWeightKg: "",
     baselineActivity: "moderately_active",
   });
-  const [intakeForm, setIntakeForm] = useState<IntakeForm>(emptyIntakeForm);
+  const [intakeForm, setIntakeForm] = useState<IntakeForm>({
+    ...emptyIntakeForm,
+    date: selectedDate,
+  });
   const [exerciseForm, setExerciseForm] = useState<ExerciseForm>({
     date: today,
     activityType: "running",
@@ -214,6 +227,7 @@ function App() {
 
     if (dashboard?.intake) {
       setIntakeForm({
+        date: dashboard.intake.date,
         breakfastCalories: String(dashboard.intake.breakfastCalories),
         lunchCalories: String(dashboard.intake.lunchCalories),
         dinnerCalories: String(dashboard.intake.dinnerCalories),
@@ -221,32 +235,63 @@ function App() {
         notes: dashboard.intake.notes,
       });
     } else {
-      setIntakeForm(emptyIntakeForm);
+      setIntakeForm({
+        date: selectedDate,
+        breakfastCalories: "0",
+        lunchCalories: "0",
+        dinnerCalories: "0",
+        snacksCalories: "0",
+        notes: "",
+      });
     }
 
     setExerciseForm((current) => ({ ...current, date: selectedDate }));
-    setWeighInForm((current) => ({
-      ...current,
-      weightKg: dashboard?.latestWeighIn ? String(dashboard.latestWeighIn.weightKg) : current.weightKg,
-    }));
-  }, [dashboard, selectedDate]);
+    setWeighInForm(
+      selectedWeighIn
+        ? {
+            date: selectedWeighIn.date,
+            weightKg: String(selectedWeighIn.weightKg),
+            notes: selectedWeighIn.notes,
+          }
+        : {
+            date: selectedDate,
+            weightKg: "",
+            notes: "",
+          },
+    );
+  }, [dashboard, selectedDate, selectedWeighIn]);
 
   async function refresh() {
     setBusy(true);
     setError(null);
     try {
-      const [nextDashboard, nextReport, nextMonthlyReport] = await Promise.all([
+      const [nextDashboard, nextReport, nextMonthlyReport, nextWeighIns] = await Promise.all([
         api.getDashboard(selectedDate),
         api.getWeeklyReport(reportStart),
         api.getMonthlyReport(selectedDate, monthlyRange),
+        api.getWeighIns(selectedDate, selectedDate),
       ]);
       setDashboard(nextDashboard);
       setReport(nextReport);
       setMonthlyReport(nextMonthlyReport);
+      setSelectedWeighIn(nextWeighIns[0] ?? null);
     } catch (fetchError) {
       setError(fetchError instanceof Error ? fetchError.message : "Unable to load health data.");
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function downloadAllDataCsv() {
+    setSubmitting("export-all");
+    setError(null);
+    try {
+      const blob = await api.getAllDataCsv();
+      downloadBlob(blob, `health-monitor-export-${today}.csv`);
+    } catch (exportError) {
+      setError(exportError instanceof Error ? exportError.message : "Unable to export CSV.");
+    } finally {
+      setSubmitting(null);
     }
   }
 
@@ -272,17 +317,18 @@ function App() {
 
   async function submitIntake(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSubmitting("intake");
+    setSubmitting(editingIntake ? "edit-intake" : "intake");
     setError(null);
     try {
       await api.saveIntakeDay({
-        date: selectedDate,
+        date: intakeForm.date,
         breakfastCalories: Number(intakeForm.breakfastCalories),
         lunchCalories: Number(intakeForm.lunchCalories),
         dinnerCalories: Number(intakeForm.dinnerCalories),
         snacksCalories: Number(intakeForm.snacksCalories),
         notes: intakeForm.notes,
       });
+      setEditingIntake(false);
       await refresh();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Unable to save intake.");
@@ -291,33 +337,105 @@ function App() {
     }
   }
 
+  function startIntakeEdit() {
+    if (!dashboard?.intake) {
+      return;
+    }
+    setEditingIntake(true);
+    setIntakeForm({
+      date: dashboard.intake.date,
+      breakfastCalories: String(dashboard.intake.breakfastCalories),
+      lunchCalories: String(dashboard.intake.lunchCalories),
+      dinnerCalories: String(dashboard.intake.dinnerCalories),
+      snacksCalories: String(dashboard.intake.snacksCalories),
+      notes: dashboard.intake.notes,
+    });
+  }
+
+  function cancelIntakeEdit() {
+    setEditingIntake(false);
+    if (dashboard?.intake) {
+      setIntakeForm({
+        date: dashboard.intake.date,
+        breakfastCalories: String(dashboard.intake.breakfastCalories),
+        lunchCalories: String(dashboard.intake.lunchCalories),
+        dinnerCalories: String(dashboard.intake.dinnerCalories),
+        snacksCalories: String(dashboard.intake.snacksCalories),
+        notes: dashboard.intake.notes,
+      });
+      return;
+    }
+    setIntakeForm({
+      date: selectedDate,
+      breakfastCalories: "0",
+      lunchCalories: "0",
+      dinnerCalories: "0",
+      snacksCalories: "0",
+      notes: "",
+    });
+  }
+
   async function submitExercise(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSubmitting("exercise");
+    const isEditing = editingExerciseId !== null;
+    setSubmitting(isEditing ? `edit-exercise-${editingExerciseId}` : "exercise");
     setError(null);
     try {
       const stepBasedActivity = usesStepCount(exerciseForm.activityType);
-      await api.createExercise({
+      const payload = {
         date: exerciseForm.date,
         activityType: exerciseForm.activityType,
         durationMinutes: stepBasedActivity ? 0 : Number(exerciseForm.durationMinutes),
         distanceKm: usesDistance(exerciseForm.activityType) && exerciseForm.distanceKm ? Number(exerciseForm.distanceKm) : null,
         stepCount: stepBasedActivity && exerciseForm.stepCount ? Number(exerciseForm.stepCount) : null,
         notes: exerciseForm.notes,
-      });
+      };
+
+      if (editingExerciseId === null) {
+        await api.createExercise(payload);
+      } else {
+        await api.updateExercise(editingExerciseId, payload);
+      }
+
       setExerciseForm((current) => ({
         ...current,
+        date: selectedDate,
         durationMinutes: "",
         distanceKm: "",
         stepCount: "",
         notes: "",
       }));
+      setEditingExerciseId(null);
       await refresh();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Unable to save exercise.");
     } finally {
       setSubmitting(null);
     }
+  }
+
+  function editExerciseEntry(exercise: Exercise) {
+    setEditingExerciseId(exercise.id);
+    setExerciseForm({
+      date: exercise.date,
+      activityType: exercise.activityType,
+      durationMinutes: exercise.activityType === "daily_walking" ? "" : String(exercise.durationMinutes),
+      distanceKm: exercise.distanceKm === null ? "" : String(exercise.distanceKm),
+      stepCount: exercise.stepCount === null ? "" : String(exercise.stepCount),
+      notes: exercise.notes,
+    });
+  }
+
+  function cancelExerciseEdit() {
+    setEditingExerciseId(null);
+    setExerciseForm((current) => ({
+      ...current,
+      date: selectedDate,
+      durationMinutes: "",
+      distanceKm: "",
+      stepCount: "",
+      notes: "",
+    }));
   }
 
   async function deleteExerciseEntry(exercise: Exercise) {
@@ -335,7 +453,7 @@ function App() {
 
   async function submitWeighIn(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    setSubmitting("weigh");
+    setSubmitting(editingWeighIn ? "edit-weigh" : "weigh");
     setError(null);
     try {
       await api.saveWeighIn({
@@ -343,12 +461,47 @@ function App() {
         weightKg: Number(weighInForm.weightKg),
         notes: weighInForm.notes,
       });
+      setEditingWeighIn(false);
       await refresh();
     } catch (submitError) {
       setError(submitError instanceof Error ? submitError.message : "Unable to save weigh-in.");
     } finally {
       setSubmitting(null);
     }
+  }
+
+  function startWeighInEdit() {
+    setEditingWeighIn(true);
+    if (selectedWeighIn) {
+      setWeighInForm({
+        date: selectedWeighIn.date,
+        weightKg: String(selectedWeighIn.weightKg),
+        notes: selectedWeighIn.notes,
+      });
+      return;
+    }
+    setWeighInForm({
+      date: selectedDate,
+      weightKg: "",
+      notes: "",
+    });
+  }
+
+  function cancelWeighInEdit() {
+    setEditingWeighIn(false);
+    if (selectedWeighIn) {
+      setWeighInForm({
+        date: selectedWeighIn.date,
+        weightKg: String(selectedWeighIn.weightKg),
+        notes: selectedWeighIn.notes,
+      });
+      return;
+    }
+    setWeighInForm({
+      date: selectedDate,
+      weightKg: "",
+      notes: "",
+    });
   }
 
   const metricSummary = dashboard?.summary;
@@ -389,9 +542,25 @@ function App() {
               </p>
             </div>
 
-            <div className="grid gap-3 rounded-[28px] border border-white/70 bg-white/60 p-4 sm:grid-cols-2">
+            <div className="grid gap-3 rounded-[28px] border border-white/70 bg-white/60 p-4 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto]">
               <label className="grid gap-2 text-sm">
                 <span className="font-medium text-[color:var(--muted)]">Focus date</span>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(shiftDate(selectedDate, -1))}
+                    className="rounded-2xl border border-[color:var(--line)] bg-white/80 px-3 py-2 text-sm font-semibold"
+                  >
+                    Yesterday
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDate(today)}
+                    className="rounded-2xl border border-[color:var(--line)] bg-white/80 px-3 py-2 text-sm font-semibold"
+                  >
+                    Today
+                  </button>
+                </div>
                 <input
                   type="date"
                   value={selectedDate}
@@ -408,6 +577,17 @@ function App() {
                   className="rounded-2xl border border-[color:var(--line)] bg-white/80 px-3 py-2"
                 />
               </label>
+              <div className="grid content-end gap-2 text-sm">
+                <span className="font-medium text-[color:var(--muted)]">All data</span>
+                <button
+                  type="button"
+                  onClick={() => void downloadAllDataCsv()}
+                  disabled={submitting === "export-all"}
+                  className="rounded-2xl border border-[color:var(--line)] bg-[color:var(--ink)] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[rgba(25,22,17,0.84)] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {submitting === "export-all" ? "Exporting..." : "Export all CSV"}
+                </button>
+              </div>
             </div>
           </div>
         </header>
@@ -460,6 +640,14 @@ function App() {
                         <span className="self-start rounded-full bg-[rgba(15,118,110,0.12)] px-3 py-1 text-sm font-semibold text-[color:var(--teal)] sm:self-auto">
                           {formatCalories(exercise.caloriesBurned)}
                         </span>
+                        <button
+                          type="button"
+                          onClick={() => editExerciseEntry(exercise)}
+                          className="rounded-full border border-[color:var(--line)] bg-white px-3 py-1 text-sm font-semibold text-[color:var(--ink)] transition hover:bg-[rgba(25,22,17,0.05)]"
+                          aria-label={`Edit ${formatActivityType(exercise.activityType)} exercise`}
+                        >
+                          Edit
+                        </button>
                         <button
                           type="button"
                           onClick={() => void deleteExerciseEntry(exercise)}
@@ -555,6 +743,36 @@ function App() {
 
           <Card title="Daily Intake" eyebrow={selectedDate}>
             <form className="space-y-3" onSubmit={submitIntake}>
+              {dashboard?.intake ? (
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-[rgba(212,106,58,0.16)] bg-[rgba(212,106,58,0.06)] px-3 py-2 text-sm text-[color:var(--muted)]">
+                  <span>{editingIntake ? "Editing intake for this date." : "This date already has an intake entry."}</span>
+                  {editingIntake ? (
+                    <button
+                      type="button"
+                      onClick={cancelIntakeEdit}
+                      className="rounded-full border border-[color:var(--line)] bg-white px-3 py-1 text-xs font-semibold text-[color:var(--ink)]"
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={startIntakeEdit}
+                      className="rounded-full border border-[color:var(--line)] bg-white px-3 py-1 text-xs font-semibold text-[color:var(--ink)]"
+                    >
+                      Edit intake
+                    </button>
+                  )}
+                </div>
+              ) : null}
+              <Field label="Date">
+                <input
+                  type="date"
+                  value={intakeForm.date}
+                  onChange={(event) => setIntakeForm((current) => ({ ...current, date: event.target.value }))}
+                  className="w-full rounded-2xl border border-[color:var(--line)] bg-white px-3 py-2"
+                />
+              </Field>
               <div className="grid grid-cols-2 gap-3">
                 <MealInput label="Breakfast" value={intakeForm.breakfastCalories} onChange={(value) => setIntakeForm((current) => ({ ...current, breakfastCalories: value }))} />
                 <MealInput label="Lunch" value={intakeForm.lunchCalories} onChange={(value) => setIntakeForm((current) => ({ ...current, lunchCalories: value }))} />
@@ -581,14 +799,33 @@ function App() {
                 )}
               </div>
 
-              <button className="rounded-full bg-[color:var(--accent)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "intake"}>
-                {submitting === "intake" ? "Saving..." : "Save intake"}
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  className="rounded-full bg-[color:var(--accent)] px-4 py-2 text-sm font-semibold text-white"
+                  disabled={submitting === "intake" || submitting === "edit-intake"}
+                >
+                  {submitting === "intake" || submitting === "edit-intake" ? "Saving..." : editingIntake ? "Save changes" : "Save intake"}
+                </button>
+                {editingIntake ? (
+                  <button
+                    type="button"
+                    onClick={cancelIntakeEdit}
+                    className="rounded-full border border-[color:var(--line)] bg-white px-4 py-2 text-sm font-semibold text-[color:var(--ink)]"
+                  >
+                    Cancel edit
+                  </button>
+                ) : null}
+              </div>
             </form>
           </Card>
 
           <Card title="Log Exercise" eyebrow="Calories burned">
             <form className="space-y-3" onSubmit={submitExercise}>
+              {editingExerciseId !== null ? (
+                <div className="rounded-2xl border border-[rgba(15,118,110,0.2)] bg-[rgba(15,118,110,0.08)] px-3 py-2 text-sm text-[color:var(--muted)]">
+                  Editing exercise #{editingExerciseId}. Save changes or cancel to return to a new entry.
+                </div>
+              ) : null}
               <Field label="Date">
                 <input
                   type="date"
@@ -671,14 +908,50 @@ function App() {
                 />
               </Field>
 
-              <button className="rounded-full bg-[color:var(--teal)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "exercise"}>
-                {submitting === "exercise" ? "Saving..." : "Log exercise"}
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  className="rounded-full bg-[color:var(--teal)] px-4 py-2 text-sm font-semibold text-white"
+                  disabled={submitting === "exercise" || submitting === `edit-exercise-${editingExerciseId}`}
+                >
+                  {submitting === "exercise" || submitting === `edit-exercise-${editingExerciseId}` ? "Saving..." : editingExerciseId !== null ? "Save changes" : "Log exercise"}
+                </button>
+                {editingExerciseId !== null ? (
+                  <button
+                    type="button"
+                    onClick={cancelExerciseEdit}
+                    className="rounded-full border border-[color:var(--line)] bg-white px-4 py-2 text-sm font-semibold text-[color:var(--ink)]"
+                  >
+                    Cancel edit
+                  </button>
+                ) : null}
+              </div>
             </form>
           </Card>
 
           <Card title="Morning Weigh-In" eyebrow="Actual weight">
             <form className="space-y-3" onSubmit={submitWeighIn}>
+              {selectedWeighIn ? (
+                <div className="flex items-center justify-between gap-3 rounded-2xl border border-[rgba(185,133,18,0.18)] bg-[rgba(185,133,18,0.08)] px-3 py-2 text-sm text-[color:var(--muted)]">
+                  <span>{editingWeighIn ? "Editing the weigh-in for this date." : "This date already has a weigh-in entry."}</span>
+                  {editingWeighIn ? (
+                    <button
+                      type="button"
+                      onClick={cancelWeighInEdit}
+                      className="rounded-full border border-[color:var(--line)] bg-white px-3 py-1 text-xs font-semibold text-[color:var(--ink)]"
+                    >
+                      Cancel
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={startWeighInEdit}
+                      className="rounded-full border border-[color:var(--line)] bg-white px-3 py-1 text-xs font-semibold text-[color:var(--ink)]"
+                    >
+                      Edit weigh-in
+                    </button>
+                  )}
+                </div>
+              ) : null}
               <Field label="Date">
                 <input
                   type="date"
@@ -706,9 +979,23 @@ function App() {
                 />
               </Field>
 
-              <button className="rounded-full bg-[color:var(--gold)] px-4 py-2 text-sm font-semibold text-white" disabled={submitting === "weigh"}>
-                {submitting === "weigh" ? "Saving..." : "Save weigh-in"}
-              </button>
+              <div className="flex flex-wrap gap-3">
+                <button
+                  className="rounded-full bg-[color:var(--gold)] px-4 py-2 text-sm font-semibold text-white"
+                  disabled={submitting === "weigh" || submitting === "edit-weigh"}
+                >
+                  {submitting === "weigh" || submitting === "edit-weigh" ? "Saving..." : editingWeighIn ? "Save changes" : "Save weigh-in"}
+                </button>
+                {editingWeighIn ? (
+                  <button
+                    type="button"
+                    onClick={cancelWeighInEdit}
+                    className="rounded-full border border-[color:var(--line)] bg-white px-4 py-2 text-sm font-semibold text-[color:var(--ink)]"
+                  >
+                    Cancel edit
+                  </button>
+                ) : null}
+              </div>
             </form>
           </Card>
         </section>

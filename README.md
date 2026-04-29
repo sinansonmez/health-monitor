@@ -8,12 +8,14 @@ Current release: `0.2.0` (2026-04-07)
 
 - Single-user profile with maintenance calorie estimation
 - Daily intake logging by meal
+- Daily intake editing directly from the daily `Daily Intake` card
 - Exercise logging with calorie estimation
-- Exercise deletion directly from the daily `Exercises` card
+- Exercise editing and deletion directly from the daily `Exercises` card
 - Step-based `daily_walking` activity support
-- Morning weigh-in tracking
+- Morning weigh-in editing directly from the `Morning Weigh-In` card
 - Expected vs actual weight trend chart
 - Weekly report table with CSV export
+- Full CSV export for profile, intake, exercise, and weigh-in data
 - Monthly trends report with 3-month and 6-month views
 
 ## How the app calculates things
@@ -147,6 +149,13 @@ The Weekly Report card includes an `Export CSV` button. It exports the visible r
 - `Expected`
 - `Actual`
 
+The header includes an `Export all CSV` button for a complete backup-style export. That file uses one CSV with a `record_type` column and rows for:
+
+- `profile`
+- `intake`
+- `exercise`
+- `weigh_in`
+
 ## Supported activity types
 
 - `running`
@@ -165,12 +174,14 @@ The Weekly Report card includes an `Export CSV` button. It exports the visible r
 - `PUT /api/profile`
 - `GET /api/exercises`
 - `POST /api/exercises`
+- `PUT /api/exercises/{id}`
 - `DELETE /api/exercises/{id}`
 - `GET /api/intake-days`
 - `POST /api/intake-days`
 - `GET /api/weigh-ins`
 - `POST /api/weigh-ins`
 - `GET /api/dashboard?date=YYYY-MM-DD`
+- `GET /api/export.csv`
 - `GET /api/reports/weekly?start=YYYY-MM-DD`
 - `GET /api/reports/monthly?start=YYYY-MM-DD&months=3|6`
 

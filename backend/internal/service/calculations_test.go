@@ -252,6 +252,45 @@ func TestDeleteExercise(t *testing.T) {
 	}
 }
 
+func TestUpdateExerciseRecalculatesCalories(t *testing.T) {
+	var updatedExercise domain.ExerciseEntry
+	service := NewHealthService(stubStore{
+		profile: &domain.Profile{
+			Age:              34,
+			Sex:              domain.SexMale,
+			HeightCm:         180,
+			CurrentWeightKg:  78,
+			BaselineActivity: domain.ActivityModeratelyActive,
+		},
+		updateExerciseFn: func(_ context.Context, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error) {
+			updatedExercise = exercise
+			exercise.CreatedAt = time.Date(2026, time.April, 6, 7, 10, 0, 0, time.UTC)
+			return &exercise, nil
+		},
+	})
+
+	distance := 5.6
+	saved, err := service.UpdateExercise(context.Background(), 7, domain.ExerciseEntry{
+		Date:            date(2026, time.April, 6),
+		ActivityType:    domain.ExerciseRunning,
+		DurationMinutes: 32,
+		DistanceKm:      &distance,
+		Notes:           "Tempo run",
+	})
+	if err != nil {
+		t.Fatalf("UpdateExercise() error = %v", err)
+	}
+	if updatedExercise.ID != 7 {
+		t.Fatalf("UpdateExercise() id = %d, want 7", updatedExercise.ID)
+	}
+	if updatedExercise.CaloriesBurned != 459 {
+		t.Fatalf("UpdateExercise() calories = %d, want 459", updatedExercise.CaloriesBurned)
+	}
+	if saved == nil || saved.CreatedAt.IsZero() {
+		t.Fatalf("UpdateExercise() saved = %+v, want timestamped result", saved)
+	}
+}
+
 func TestDeleteExerciseMissingEntry(t *testing.T) {
 	service := NewHealthService(stubStore{
 		deleteExerciseFn: func(context.Context, int64) (bool, error) {
@@ -426,6 +465,7 @@ type stubStore struct {
 	exercises        []domain.ExerciseEntry
 	weighIns         []domain.WeighIn
 	deleteExerciseFn func(context.Context, int64) (bool, error)
+	updateExerciseFn func(context.Context, domain.ExerciseEntry) (*domain.ExerciseEntry, error)
 }
 
 func (s stubStore) GetProfile(context.Context) (*domain.Profile, error) {
@@ -438,6 +478,13 @@ func (s stubStore) UpsertProfile(context.Context, domain.Profile) (*domain.Profi
 
 func (s stubStore) CreateExercise(context.Context, domain.ExerciseEntry) (*domain.ExerciseEntry, error) {
 	panic("unexpected call to CreateExercise")
+}
+
+func (s stubStore) UpdateExercise(ctx context.Context, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error) {
+	if s.updateExerciseFn != nil {
+		return s.updateExerciseFn(ctx, exercise)
+	}
+	panic("unexpected call to UpdateExercise")
 }
 
 func (s stubStore) DeleteExercise(ctx context.Context, id int64) (bool, error) {

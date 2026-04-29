@@ -130,6 +130,57 @@ func (s *PostgresStore) CreateExercise(ctx context.Context, exercise domain.Exer
 	return &saved, nil
 }
 
+func (s *PostgresStore) UpdateExercise(ctx context.Context, exercise domain.ExerciseEntry) (*domain.ExerciseEntry, error) {
+	const query = `
+		UPDATE exercise_entries
+		SET log_date = $2, activity_type = $3, duration_minutes = $4, distance_km = $5, step_count = $6, notes = $7, calories_burned = $8
+		WHERE id = $1
+		RETURNING id, log_date, activity_type, duration_minutes, distance_km, step_count, COALESCE(notes, ''), calories_burned, created_at
+	`
+
+	var saved domain.ExerciseEntry
+	var distance sql.NullFloat64
+	var stepCount sql.NullInt64
+	err := s.db.QueryRowContext(
+		ctx,
+		query,
+		exercise.ID,
+		domain.NormalizeDate(exercise.Date),
+		exercise.ActivityType,
+		exercise.DurationMinutes,
+		exercise.DistanceKm,
+		exercise.StepCount,
+		exercise.Notes,
+		exercise.CaloriesBurned,
+	).Scan(
+		&saved.ID,
+		&saved.Date,
+		&saved.ActivityType,
+		&saved.DurationMinutes,
+		&distance,
+		&stepCount,
+		&saved.Notes,
+		&saved.CaloriesBurned,
+		&saved.CreatedAt,
+	)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("update exercise: %w", err)
+	}
+	if distance.Valid {
+		value := distance.Float64
+		saved.DistanceKm = &value
+	}
+	if stepCount.Valid {
+		value := int(stepCount.Int64)
+		saved.StepCount = &value
+	}
+	saved.Date = domain.NormalizeDate(saved.Date)
+	return &saved, nil
+}
+
 func (s *PostgresStore) DeleteExercise(ctx context.Context, id int64) (bool, error) {
 	const query = `
 		DELETE FROM exercise_entries

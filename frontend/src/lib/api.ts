@@ -108,12 +108,16 @@ function normalizeApiBase(value: string | undefined) {
 
 const API_BASE = normalizeApiBase(import.meta.env.VITE_API_BASE_URL as string | undefined);
 
+function apiUrl(path: string) {
+  return API_BASE ? (API_BASE.startsWith("/") ? `${API_BASE}${path}` : new URL(path, `${API_BASE}/`).toString()) : path;
+}
+
 type RequestOptions = RequestInit & {
   allowNoContent?: boolean;
 };
 
 async function request<T>(path: string, options: RequestOptions = {}): Promise<T | null> {
-  const url = API_BASE ? (API_BASE.startsWith("/") ? `${API_BASE}${path}` : new URL(path, `${API_BASE}/`).toString()) : path;
+  const url = apiUrl(path);
   const response = await fetch(url, {
     headers: {
       "Content-Type": "application/json",
@@ -134,6 +138,17 @@ async function request<T>(path: string, options: RequestOptions = {}): Promise<T
   return (await response.json()) as T;
 }
 
+async function requestBlob(path: string): Promise<Blob> {
+  const response = await fetch(apiUrl(path));
+
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? `Request failed with status ${response.status}`);
+  }
+
+  return response.blob();
+}
+
 export const api = {
   getDashboard(date: string) {
     return request<Dashboard>(`/api/dashboard?date=${date}`) as Promise<Dashboard>;
@@ -141,8 +156,14 @@ export const api = {
   getWeeklyReport(start: string) {
     return request<WeeklyReport>(`/api/reports/weekly?start=${start}`) as Promise<WeeklyReport>;
   },
+  getWeighIns(start: string, end: string) {
+    return request<WeighIn[]>(`/api/weigh-ins?start=${start}&end=${end}`) as Promise<WeighIn[]>;
+  },
   getMonthlyReport(start: string, months: number) {
     return request<MonthlyReport>(`/api/reports/monthly?start=${start}&months=${months}`) as Promise<MonthlyReport>;
+  },
+  getAllDataCsv() {
+    return requestBlob("/api/export.csv");
   },
   saveProfile(payload: Omit<Profile, "updatedAt">) {
     return request<Profile>("/api/profile", {
@@ -159,6 +180,12 @@ export const api = {
   createExercise(payload: Omit<Exercise, "id" | "caloriesBurned" | "createdAt">) {
     return request<Exercise>("/api/exercises", {
       method: "POST",
+      body: JSON.stringify(payload),
+    }) as Promise<Exercise>;
+  },
+  updateExercise(id: number, payload: Omit<Exercise, "id" | "caloriesBurned" | "createdAt">) {
+    return request<Exercise>(`/api/exercises/${id}`, {
+      method: "PUT",
       body: JSON.stringify(payload),
     }) as Promise<Exercise>;
   },
