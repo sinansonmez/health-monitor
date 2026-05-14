@@ -9,6 +9,7 @@ services:
       - "5432:5432"
     volumes:
       - health_monitor_db:/var/lib/postgresql/data
+    restart: unless-stopped
 
   backend:
     image: golang:1.22-alpine
@@ -25,6 +26,7 @@ services:
       - "${BACKEND_PORT:-7001}:${BACKEND_PORT:-7001}"
     depends_on:
       - db
+    restart: unless-stopped
 
   frontend:
     image: node:20-alpine
@@ -38,6 +40,7 @@ services:
       - "${FRONTEND_PORT:-7000}:${FRONTEND_PORT:-7000}"
     depends_on:
       - backend
+    restart: unless-stopped
 
 volumes:
   health_monitor_db:
